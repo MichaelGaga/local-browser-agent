@@ -352,10 +352,18 @@ class FillDialog(QDialog):
         form.setSpacing(8)
         self.boxes = {}
         for b in job.blanks:
-            box = QLineEdit(b.default)
+            if b.choices:
+                pick = QComboBox()
+                pick.setEditable(True)            # a list to pick from, or type your own
+                pick.addItems(b.choices)
+                pick.setCurrentText(b.default)
+                box = pick.lineEdit()
+                field = pick
+            else:
+                box = field = QLineEdit(b.default)
             box.setPlaceholderText(b.hint)
             box.textChanged.connect(self._check)
-            form.addRow(b.question, box)
+            form.addRow(b.question, field)
             self.boxes[b.name] = box
         lay.addLayout(form)
         row = QHBoxLayout()

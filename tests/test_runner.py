@@ -31,7 +31,8 @@ def _split(reply: str) -> dict:
                 "name": call["name"], "arguments": json.dumps(call["arguments"])}}]}
 
 
-def make_server(split=False):
+def make_server(split=False, pick=None):
+    """pick(body, calls) can choose the reply; by default the replies above play in order."""
     calls = []
 
     class H(BaseHTTPRequestHandler):
@@ -41,7 +42,7 @@ def make_server(split=False):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(body)
-            content = REPLIES[min(len(calls) - 1, len(REPLIES) - 1)]
+            content = pick(body, calls) if pick else REPLIES[min(len(calls) - 1, len(REPLIES) - 1)]
             message = _split(content) if split else {"role": "assistant", "content": content}
             out = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
                               "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
@@ -184,3 +185,42 @@ def test_job_streams_live_view():
     assert log[0][0] == "Page.startScreencast"     # live view started with the browser
     assert log[-1] == ("detach", None)              # and stopped when the job ended
     srv.shutdown()
+
+
+CLICK = ('Look further.\n<tool_call>\n{"name": "computer_use", "arguments": '
+         '{"action": "left_click", "coordinate": [450, 38]}}\n</tool_call>')
+SUM_UP = ('Out of steps, so I answer.\n<tool_call>\n{"name": "computer_use", "arguments": '
+          '{"action": "terminate", "status": "success", "answer": "Found 2: Ace Plumbing 0400 111 222, '
+          'Bob\'s Pipes 0400 333 444. 3 still missing."}}\n</tool_call>')
+
+
+def _run(pick, steps=4):
+    srv, calls = make_server(pick=pick)
+    result, done = {}, threading.Event()
+    runner = JobRunner(Config(max_steps=steps),
+                       {"model": "m", "base_url": f"http://127.0.0.1:{srv.server_port}/v1", "api_key": "x"},
+                       on_step=lambda s: None, ask=lambda q: "",
+                       on_done=lambda a, d: (result.update(answer=a), done.set()),
+                       on_error=lambda m, d: (result.update(error=m), done.set()),
+                       env_factory=FakeBrowser)
+    runner.start("Find 5 plumbers with no website")
+    assert done.wait(60), "job never finished"
+    srv.shutdown()
+    assert "error" not in result, result
+    return result["answer"], calls
+
+
+def test_out_of_steps_sums_up_what_it_found():
+    def pick(body, calls):
+        asked = "run out of steps" in json.dumps(body["messages"])
+        return SUM_UP if asked else CLICK
+    answer, calls = _run(pick)
+    assert answer.startswith("Ran out of steps (4) before finishing. What it found so far:")
+    assert "Ace Plumbing 0400 111 222" in answer and "clicked" not in answer.lower()
+    assert len(calls) == 5          # 4 steps, then one to sum up
+
+
+def test_out_of_steps_with_no_summary_says_so():
+    answer, calls = _run(lambda body, calls: CLICK)
+    assert answer.startswith("Ran out of steps (4) before finishing, and it couldn't sum up")
+    assert len(calls) == 4 + 3

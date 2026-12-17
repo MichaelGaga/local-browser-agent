@@ -137,6 +137,12 @@ def run_folder(job: str) -> Path:
     return p
 
 
+WRAP_UP_STEPS = 3
+WRAP_UP_ASK = ("You have run out of steps. Stop browsing now and finish with the terminate action. "
+               "In your answer, give everything you found so far that answers the task, and say "
+               "what is still missing.")
+
+
 class JobRunner:
     """One job at a time. Callbacks are called from the worker thread.
 
@@ -255,6 +261,8 @@ class JobRunner:
                 ctx.add_observation(UserMessage(content=reply,
                                                 message_type=UserMessageType.CRITICAL_POINT_RESPONSE))
                 answer, _, _ = await agent.run(ctx)
+            if ran_out(ctx):
+                answer = await self._wrap_up(agent, ctx)
             (run_dir / "answer.txt").write_text(answer, encoding="utf-8")
             self.on_done(answer, run_dir)
         finally:
@@ -273,6 +281,29 @@ class JobRunner:
                     await env.close()
                 except Exception:
                     pass
+
+
+    async def _wrap_up(self, agent, ctx) -> str:
+        """Out of steps: Fara's own "answer" would be its last click. Give it a couple more
+        steps to stop and say what it found, and say plainly that it ran out."""
+        from fara.core.data_point import UserMessage, UserMessageType
+
+        limit = agent.config.max_rounds
+        agent.config.max_rounds = limit + WRAP_UP_STEPS
+        ctx.add_observation(UserMessage(content=WRAP_UP_ASK, message_type=UserMessageType.FOLLOWUP_TASK))
+        answer, _, _ = await agent.run(ctx)
+        if ran_out(ctx):
+            return (f"Ran out of steps ({limit}) before finishing, and it couldn't sum up what it found. "
+                    "The screenshots show how far it got. Try a smaller job.")
+        return f"Ran out of steps ({limit}) before finishing. What it found so far:\n\n{answer}"
+
+
+def ran_out(ctx) -> bool:
+    """True when the job stopped because it hit the step limit, not because Fara finished."""
+    from fara.core.data_point import get_actions
+
+    actions = get_actions(ctx.solver_log.events)
+    return bool(actions) and actions[-1].action_name not in ("terminate", "ask_user_question")
 
 
 def _plain_error(e: Exception) -> str:

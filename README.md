@@ -28,6 +28,13 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## When a job runs out of steps (0.4.6)
+
+A job gets 40 steps. If it runs out, the agent now stops, sums up what it found so far and says
+what's missing, and the answer starts with "Ran out of steps". (Before, the answer was just its
+last click.) The leads job now picks the trade from a list and reads the Google Maps results list
+instead of opening every business, so it gets through far more in 40 steps.
+
 ## Quick jobs (0.4.5)
 
 Under the job box is a row of one-click jobs. Press one, fill in any blanks (most come filled in),

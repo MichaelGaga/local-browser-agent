@@ -17,6 +17,7 @@ class Blank:
     question: str
     default: str = ""
     hint: str = ""
+    choices: tuple = ()       # suggestions in a drop-down; he can still type his own
 
 
 @dataclass(frozen=True)
@@ -36,13 +37,22 @@ class QuickJob:
         return all(b.default for b in self.blanks)
 
 
+TRADES = ("plumbers", "electricians", "builders", "landscapers", "painters", "cleaners",
+          "mechanics", "hairdressers", "barbers", "beauty salons", "cafes", "restaurants",
+          "dog groomers", "personal trainers", "removalists", "pool cleaners")
+
 BUILT_IN = (
     QuickJob(
         "Gold Coast leads",
-        "Go to google.com/maps and search for {business} in {area}. Find {count} of them that have "
-        "no website listed. For each one, give the business name, suburb and phone number.",
-        "Businesses with no website, with their phone numbers. You pick the trade and the area.",
-        (Blank("business", "What kind of business?", "", "e.g. plumbers, electricians, cafes"),
+        "Go to google.com/maps and search for \"{business} in {area}\". In the results list on the "
+        "left, a business that has a website shows a Website button; skip those. Scroll the list and "
+        "find {count} businesses with no Website button. The phone number is usually in the list "
+        "too; only open a business if its phone isn't shown. For each one, give the business name, "
+        "suburb and phone number.",
+        "Businesses with no website, with their phone numbers. Pick a trade; the area can be any "
+        "suburb.",
+        (Blank("business", "What kind of business?", "plumbers", "one trade works best",
+               choices=TRADES),
          Blank("area", "Where?", "Gold Coast", "the whole Gold Coast, or a suburb like Coomera"),
          Blank("count", "How many?", "5")),
     ),
