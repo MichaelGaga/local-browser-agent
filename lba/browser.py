@@ -33,6 +33,10 @@ KEEP_DRAWING = ["--disable-backgrounding-occluded-windows", "--disable-renderer-
 # so the whole 1440x900 page fits on more screens when the pane shows Chrome itself.
 # The window is a little bigger than the page, for Chrome's own bars; the page sits in
 # its top-left corner. 1090 tall still fits a 1080-high screen (Windows allows +20).
+# Page zoom steps, the same as Chrome's Ctrl+ and Ctrl-.
+ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
+ZOOM_JS = "z => { document.documentElement.style.zoom = (z === 1 ? '' : String(z)); }"
+
 WINDOW_W, WINDOW_H = VIEW_W + 20, VIEW_H + 190
 OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={WINDOW_W},{WINDOW_H}",
                 "--force-device-scale-factor=1"]
@@ -102,6 +106,7 @@ class BrowserSession:
         self._closing: Optional[asyncio.Event] = None
         self._last_url = ""
         self._mouse_buttons = 0
+        self.zoom = float(getattr(cfg, "page_zoom", 1.0) or 1.0)
 
     # ---------- life ----------
 
@@ -127,6 +132,10 @@ class BrowserSession:
             context = getattr(self.env, "_context", None)
             if context is not None:
                 context.on("page", lambda p: asyncio.ensure_future(self._new_tab(p)))
+                context.on("page", self._keep_zoom)
+                for p in context.pages:
+                    self._keep_zoom(p)
+                    asyncio.ensure_future(self._apply_zoom(p))
             self.feed = LiveFeed(self.env, self.on_frame, width=VIEW_W, height=VIEW_H)
             self.feed.start()
         except Exception as e:
@@ -182,6 +191,29 @@ class BrowserSession:
                 self._last_url = url
                 self.on_url(url)
             await asyncio.sleep(0.5)
+
+    # ---------- page zoom (like Ctrl+ in Chrome; the agent sees it too) ----------
+
+    def _keep_zoom(self, page) -> None:
+        """Every page that loads gets the chosen zoom."""
+        page.on("domcontentloaded", lambda *_: asyncio.ensure_future(self._apply_zoom(page)))
+
+    async def _apply_zoom(self, page) -> None:
+        try:
+            await page.evaluate(ZOOM_JS, self.zoom)
+        except Exception:
+            pass                     # the page was closing or still blank
+
+    def set_zoom(self, zoom: float) -> None:
+        self.zoom = zoom
+        if not self.is_open:
+            return
+
+        async def go():
+            context = getattr(self.env, "_context", None)
+            for p in (context.pages if context is not None else []):
+                await self._apply_zoom(p)
+        self.submit(go())
 
     # ---------- who drives ----------
 

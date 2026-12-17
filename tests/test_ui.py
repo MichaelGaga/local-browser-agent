@@ -66,6 +66,7 @@ def test_window_flow(tmp_path, monkeypatch):
     assert not w.shot.live                     # held: you're looking at a step
     assert "Watch it work" in w.guide.bubble.title.text()
 
+    w._job_started = time.monotonic() - 83          # the job took 1 min 23 sec
     w._on_job_done("Tomorrow: sunny, 29 degrees.\n\n- Max 29\n- Rain 0 mm", tmp_path)
     _pump(app)
     assert w.answer_text.startswith("Tomorrow: sunny") and w.answer.text() == "Tomorrow: sunny, 29 degrees."
@@ -78,6 +79,7 @@ def test_window_flow(tmp_path, monkeypatch):
     assert aw.picture.image is not None and aw.picture.image.pixelColor(10, 10).red() > 150
     aw.strip.setCurrentRow(1)
     assert aw.caption.text().startswith("Step 2") and aw.picture.image.pixelColor(10, 10).blue() > 120
+    assert w.answer_took.text() == "Took 1 min 23 sec" and "took 1 min 23 sec" in aw.chip.text()
     aw.copy_text()
     assert "Rain 0 mm" in app.clipboard().text()
     aw.close()
@@ -86,6 +88,21 @@ def test_window_flow(tmp_path, monkeypatch):
     aw.close()
     assert w.run_btn.isEnabled()
     assert "Your answer" in w.guide.bubble.title.text()
+    # Page zoom, like Ctrl+ in Chrome: buttons, Ctrl+minus in the pane, and back to 100%.
+    w.cfg.page_zoom = 1.0
+    w.zoom_step(1)
+    assert w.cfg.page_zoom == 1.1 and w.zoom_btn.text() == "110%"
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtCore import QEvent, Qt
+    for _ in range(2):
+        w.shot.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Minus, Qt.ControlModifier))
+    assert w.cfg.page_zoom == 0.9 and w.zoom_btn.text() == "90%"
+    w.zoom_btn.click()
+    assert w.cfg.page_zoom == 1.0 and w.zoom_btn.text() == "100%"
+    for _ in range(20):
+        w.zoom_step(1)
+    assert w.cfg.page_zoom == 2.0 and not w.zoom_in_btn.isEnabled()
+    w.zoom_step(0)
     out = os.environ.get("LBA_SHOT")
     if out:
         w.grab().save(out)

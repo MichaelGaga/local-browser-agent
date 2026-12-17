@@ -28,6 +28,15 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Page zoom and time taken (0.4.4)
+
+- **Zoom:** the − 100% + buttons next to the address bar zoom the page, like Ctrl+ in
+  Chrome. In the pane, Ctrl+scroll, Ctrl+plus, Ctrl+minus and Ctrl+0 do the same.
+  The zoom stays on for every page and is remembered next time. The agent sees the
+  zoomed page too, so zoomed in it sees less of each page at once.
+- **Time taken:** when a job ends, the answer bar and the answer window say how long
+  it took, for example "Took 1 min 23 sec".
+
 ## Chrome itself in the left pane (0.4.3)
 
 On Windows the left pane now shows Chrome's own window, drawn there by Windows

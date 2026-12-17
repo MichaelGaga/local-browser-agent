@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ..about import APP_NAME, VERSION
-from ..browser import VIEW_H, VIEW_W, BrowserSession
+from ..browser import VIEW_H, VIEW_W, ZOOMS, BrowserSession
 from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
 from ..paths import log_path, resource, runs_dir
 from ..runner import JobRunner, Step
@@ -30,6 +30,18 @@ from .answer_window import FINAL_NAME, AnswerWindow
 from .guide import Guide, GuideStep
 
 log = logging.getLogger(__name__)
+
+
+def took_words(secs: float) -> str:
+    """How long a job took, the way you'd say it: 42 sec, 3 min 5 sec, 1 hr 2 min."""
+    secs = max(0, round(secs))
+    if secs < 60:
+        return f"{secs} sec"
+    m, s = divmod(secs, 60)
+    if m < 60:
+        return f"{m} min {s} sec" if s else f"{m} min"
+    h, m = divmod(m, 60)
+    return f"{h} hr {m} min" if m else f"{h} hr"
 
 # Who drives the browser: (colour, words in the bar above it)
 DRIVER = {"idle": (theme.MUTED, "Your browser. Sign in to sites here once and the agent can use them."),
@@ -77,6 +89,7 @@ class LiveView(QWidget):
         self.session: Optional[BrowserSession] = None
         self.on_touch = lambda: None  # called when you click or type in the page
         self.covered = lambda: False  # True while a guide bubble sits over the pane
+        self.on_zoom = lambda step: None   # Ctrl+scroll / Ctrl+plus/minus/0: +1, -1, 0 = 100%
         self._img_rect = QRect()
         self._last_move = 0.0
         self.thumb: Optional[winthumb.Thumbnail] = None    # Chrome itself, drawn by Windows
@@ -250,6 +263,11 @@ class LiveView(QWidget):
         self._mouse("move", e)
 
     def wheelEvent(self, e):
+        if e.modifiers() & Qt.ControlModifier:      # Ctrl+scroll zooms, like in Chrome
+            dy = e.angleDelta().y()
+            if dy:
+                self.on_zoom(1 if dy > 0 else -1)
+            return
         spot = self._spot(e.position())
         if spot is None:
             return
@@ -258,6 +276,11 @@ class LiveView(QWidget):
         self.session.wheel(spot[0], spot[1], -d.x(), -d.y())
 
     def keyPressEvent(self, e):
+        if e.modifiers() & Qt.ControlModifier:
+            step = {Qt.Key_Plus: 1, Qt.Key_Equal: 1, Qt.Key_Minus: -1, Qt.Key_0: 0}.get(e.key())
+            if step is not None:
+                self.on_zoom(step)
+                return
         if not self.live or self.session is None:
             return super().keyPressEvent(e)
         out = keys.translate(e)
@@ -515,6 +538,8 @@ class MainWindow(QMainWindow):
         self._answer_box = {}
         self.answer_text = ""
         self.job_text = ""
+        self.took_text = ""
+        self._job_started = 0.0
         self._last_frame: Optional[bytes] = None
         self._step_pics: list[tuple[str, Optional[str]]] = []
         self.answer_window: Optional[AnswerWindow] = None
@@ -643,6 +668,21 @@ class MainWindow(QMainWindow):
         self.address.addAction(theme.icon("search", theme.FAINT, 16), QLineEdit.LeadingPosition)
         self.address.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         nav.addWidget(self.address, 1)
+        nav.addSpacing(6)
+        self.zoom_out_btn, self.zoom_btn, self.zoom_in_btn = QPushButton("−"), QPushButton(), QPushButton("+")
+        for b, tip in ((self.zoom_out_btn, "Zoom out (Ctrl+minus or Ctrl+scroll)"),
+                       (self.zoom_btn, "Back to 100% (Ctrl+0)"),
+                       (self.zoom_in_btn, "Zoom in (Ctrl+plus or Ctrl+scroll)")):
+            b.setObjectName("icon")
+            b.setToolTip(tip)
+            nav.addWidget(b)
+        self.zoom_out_btn.setStyleSheet("font-size:18px; font-weight:600;")
+        self.zoom_in_btn.setStyleSheet("font-size:18px; font-weight:600;")
+        self.zoom_btn.setMinimumWidth(52)
+        self.zoom_out_btn.clicked.connect(lambda: self.zoom_step(-1))
+        self.zoom_in_btn.clicked.connect(lambda: self.zoom_step(1))
+        self.zoom_btn.clicked.connect(lambda: self.zoom_step(0))
+        self._show_zoom()
         pl.addLayout(nav)
         drv = QHBoxLayout()
         drv.setSpacing(10)
@@ -658,6 +698,7 @@ class MainWindow(QMainWindow):
         pl.addLayout(drv)
         self.shot = LiveView()
         self.shot.covered = self._guide_over_pane
+        self.shot.on_zoom = self.zoom_step
         self.shot.on_touch = self._touched
         pl.addWidget(self.shot, 1)
         self.browser: Optional[BrowserSession] = None
@@ -697,6 +738,9 @@ class MainWindow(QMainWindow):
         self.answer.setObjectName("muted")
         self.answer.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         ans_row.addWidget(self.answer, 1)
+        self.answer_took = QLabel("")
+        self.answer_took.setObjectName("muted")
+        ans_row.addWidget(self.answer_took)
         self.folder_btn = QPushButton("  Open run folder")
         self.folder_btn.setObjectName("ghost")
         self.folder_btn.setIcon(theme.icon("folder", theme.MUTED, 15))
@@ -850,6 +894,30 @@ class MainWindow(QMainWindow):
         if winthumb.IS_WINDOWS and self.cfg.direct_view and not self.cfg.browser_window:
             QTimer.singleShot(1500, self._try_direct_view)
 
+    # ---- page zoom ----
+
+    def zoom_step(self, step: int) -> None:
+        """+1 / -1 moves one of Chrome's zoom steps; 0 goes back to 100%."""
+        now = self.cfg.page_zoom or 1.0
+        if step == 0:
+            new = 1.0
+        else:
+            i = min(range(len(ZOOMS)), key=lambda k: abs(ZOOMS[k] - now))
+            new = ZOOMS[max(0, min(len(ZOOMS) - 1, i + step))]
+        if new == now and step != 0:
+            return
+        self.cfg.page_zoom = new
+        self.cfg.save()
+        self._show_zoom()
+        if self.browser:
+            self.browser.set_zoom(new)
+
+    def _show_zoom(self) -> None:
+        z = self.cfg.page_zoom or 1.0
+        self.zoom_btn.setText(f"{round(z * 100)}%")
+        self.zoom_out_btn.setEnabled(z > ZOOMS[0])
+        self.zoom_in_btn.setEnabled(z < ZOOMS[-1])
+
     def _guide_over_pane(self) -> bool:
         """Windows draws Chrome above everything in its spot, so step aside for the guide."""
         guide = getattr(self, "guide", None)
@@ -967,6 +1035,8 @@ class MainWindow(QMainWindow):
         self._last_frame = None
         self._step_pics = []
         self.answer.setText("Working on it")
+        self.answer_took.setText("")
+        self._job_started = time.monotonic()
         self.open_answer_btn.setEnabled(False)
         self._hold_until = 0.0
         self.jobs_started += 1
@@ -1106,6 +1176,8 @@ class MainWindow(QMainWindow):
         first = next((line.strip(" -*#") for line in text.splitlines() if line.strip()), "")
         self.answer.setText(first or "No answer came back")
         self.answer.setToolTip(text)
+        self.took_text = took_words(time.monotonic() - self._job_started) if self._job_started else ""
+        self.answer_took.setText(f"Took {self.took_text}" if self.took_text else "")
         self.open_answer_btn.setEnabled(True)
         self.show_answer()
 
@@ -1113,7 +1185,7 @@ class MainWindow(QMainWindow):
         if self.answer_window is None:
             self.answer_window = AnswerWindow(self)
         self.answer_window.show_result(self.job_text, self.answer_text, self.run_dir, self._step_pics,
-                                       ok=getattr(self, "_answer_ok", True))
+                                       ok=getattr(self, "_answer_ok", True), took=self.took_text)
 
     def showEvent(self, e):
         # Never open bigger than the screen.

@@ -179,12 +179,12 @@ class AnswerWindow(QWidget):
     # ---------- filling it ----------
 
     def show_result(self, job: str, answer: str, run_dir: Optional[Path],
-                    steps: list[tuple[str, Optional[str]]], ok: bool = True):
+                    steps: list[tuple[str, Optional[str]]], ok: bool = True, took: str = ""):
         """steps: (caption, picture path) for each step, oldest first."""
         self.run_dir = Path(run_dir) if run_dir else None
         self.title.setText("Answer" if ok else "The job stopped")
         n = len(steps)
-        bits = [stamp(), f"{n} step{'s' if n != 1 else ''}"]
+        bits = [stamp()] + ([f"took {took}"] if took else []) + [f"{n} step{'s' if n != 1 else ''}"]
         self.asked.setText(f"You asked: {job.strip()}" if job.strip() else "")
         self.asked.setVisible(bool(job.strip()))
         color = theme.GREEN if ok else theme.AMBER

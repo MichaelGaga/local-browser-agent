@@ -95,3 +95,10 @@ def test_pane_draws_chrome_and_steps_aside(tmp_path):
     view.detach_thumb()
     assert thumb.closed and view.thumb is None
     top.close()
+
+
+def test_took_words():
+    assert mw.took_words(42.4) == "42 sec"
+    assert mw.took_words(83) == "1 min 23 sec"
+    assert mw.took_words(120) == "2 min"
+    assert mw.took_words(3720) == "1 hr 2 min"

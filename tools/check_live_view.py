@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from playwright.sync_api import sync_playwright
 
 from lba import winthumb
-from lba.browser import KEEP_DRAWING, OUT_OF_SIGHT, VIEW_H, VIEW_W, WINDOW_BOUNDS
+from lba.browser import KEEP_DRAWING, OUT_OF_SIGHT, VIEW_H, VIEW_W, WINDOW_BOUNDS, ZOOM_JS
 from lba.paths import find_chrome
 
 PAGE = ("data:text/html,<body style='margin:0;background:%23ff0000'>"
@@ -102,6 +102,20 @@ def main() -> int:
         after = at(x + w * 0.25, y + h * 0.25)           # should now be yellow
         print("top-left after change:", after)
         thumb.close()
+
+        # Page zoom (like Ctrl+ in Chrome): a 100px box should look 150px wide at 150%,
+        # and stay zoomed on the next page.
+        zoom = {"z": 1.5}
+        page.on("domcontentloaded", lambda *_: page.evaluate(ZOOM_JS, zoom["z"]))
+        page.goto("data:text/html,<div id=d style='width:100px;height:40px;background:red'></div>")
+        time.sleep(0.5)
+        w1 = page.evaluate("document.getElementById('d').getBoundingClientRect().width")
+        page.goto("data:text/html,<div id=d style='width:100px;height:40px'></div>")
+        time.sleep(0.5)
+        w2 = page.evaluate("document.getElementById('d').getBoundingClientRect().width")
+        shot_size = len(page.screenshot())
+        print("zoomed box width:", w1, "next page:", w2, "screenshot bytes:", shot_size)
+        print("ZOOM OK" if round(w1) == 150 and round(w2) == 150 else "ZOOM FAIL")
         ctx.close()
 
     red = top_left[0] > 200 and top_left[1] < 60 and top_left[2] < 60
