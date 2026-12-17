@@ -356,6 +356,7 @@ class FillDialog(QDialog):
                 pick = QComboBox()
                 pick.setEditable(True)            # a list to pick from, or type your own
                 pick.addItems(b.choices)
+                pick.setMaxVisibleItems(15)
                 pick.setCurrentText(b.default)
                 box = pick.lineEdit()
                 field = pick

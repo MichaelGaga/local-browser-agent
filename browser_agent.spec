@@ -1,7 +1,7 @@
 # PyInstaller recipe for the exe. Run "Build EXE.bat" rather than this directly.
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
-datas = [("assets/icon.png", "assets"), ("assets/icon.ico", "assets"), ("assets/fonts", "assets/fonts")]
+datas = [("assets/icon.png", "assets"), ("assets/icon.ico", "assets"), ("assets/chevron-down.png", "assets"), ("assets/fonts", "assets/fonts")]
 binaries = []
 hiddenimports = ["tiktoken_ext.openai_public", "tiktoken_ext"]
 datas += collect_data_files("fara")            # the agent's page scripts (.js)

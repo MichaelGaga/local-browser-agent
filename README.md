@@ -28,6 +28,12 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Leads job drop-downs (0.4.7)
+
+The leads job now has drop-down lists: 50 trades, 31 Gold Coast suburbs and how many (1, 3, 5 or 10).
+You can still type your own. It opens the Google Maps search straight from a web address, so it
+no longer gets stuck clicking the search box.
+
 ## When a job runs out of steps (0.4.6)
 
 A job gets 40 steps. If it runs out, the agent now stops, sums up what it found so far and says

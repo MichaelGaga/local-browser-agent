@@ -13,14 +13,14 @@ from lba.ui import main_window as mw
 def test_fill_blanks():
     leads = qj.BUILT_IN[0]
     assert leads.title == "Gold Coast leads" and leads.ready()
-    assert "plumbers in Gold Coast" in leads.fill({})
+    assert "search/plumbers+in+Gold+Coast" in leads.fill({})
     text = leads.fill({"business": "electricians"})
-    assert "electricians in Gold Coast" in text and "find 5 businesses" in text and "{" not in text
-    assert "in Coomera" in leads.fill({"business": "cafes", "area": " Coomera ", "count": ""})
+    assert "maps/search/electricians+in+Gold+Coast" in text and "find 5 that" in text and "{" not in text
+    assert "+in+Upper+Coomera " in leads.fill({"business": "cafes", "area": " Upper Coomera ", "count": ""})
     for job in qj.BUILT_IN:
         filled = job.fill({b.name: "X" for b in job.blanks})
         assert "{" not in filled and "}" not in filled, job.title
-        assert set(qj.BLANK.findall(job.text)) == {b.name for b in job.blanks}, job.title
+        assert {m[0] for m in qj.BLANK.findall(job.text)} == {b.name for b in job.blanks}, job.title
     odds = qj.BUILT_IN[2]
     assert "don't place a bet" in odds.text and "don't sign in" in odds.text
 
@@ -64,7 +64,7 @@ def test_chips_in_window(monkeypatch):
         return QDialog.Accepted
     monkeypatch.setattr(mw.FillDialog, "exec", fake_exec)
     w.use_quick_job(qj.BUILT_IN[0])
-    assert ran and "electricians in Gold Coast" in ran[-1] and "Website button" in ran[-1]
+    assert ran and "electricians+in+Gold+Coast" in ran[-1] and "Website button" in ran[-1]
 
     # Cancel runs nothing.
     monkeypatch.setattr(mw.FillDialog, "exec", lambda dlg: QDialog.Rejected)

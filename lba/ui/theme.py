@@ -87,7 +87,8 @@ QPlainTextEdit#bare {{ background:transparent; border:none; padding:4px 2px; fon
 QPlainTextEdit#answer {{ background:transparent; border:none; padding:2px; font-size:14px; }}
 QTextBrowser#answer {{ background:transparent; border:none; padding:4px; font-size:15px; color:{TEXT}; selection-background-color:{tint(ACCENT, 110)}; }}
 QLineEdit#addressBar {{ border-radius:17px; padding:7px 14px; background:{RAISED}; }}
-QComboBox::drop-down {{ border:none; width:26px; }}
+QComboBox::drop-down {{ border:none; width:28px; }}
+QComboBox::down-arrow {{ image:url("{resource("chevron-down.png").as_posix()}"); width:12px; height:8px; }}
 QComboBox QAbstractItemView {{ background:{RAISED}; border:1px solid {BORDER}; border-radius:8px;
     selection-background-color:{HOVER}; padding:4px; outline:none; }}
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width:0; border:none; }}

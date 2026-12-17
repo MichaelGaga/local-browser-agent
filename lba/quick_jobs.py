@@ -6,8 +6,9 @@ so a job with every blank filled in can run at a press.
 
 import re
 from dataclasses import dataclass, field
+from urllib.parse import quote_plus
 
-BLANK = re.compile(r"\{(\w+)\}")
+BLANK = re.compile(r"\{(\w+)(\|url)?\}")      # {area}, or {area|url} for inside a web address
 MAX_SAVED = 6
 
 
@@ -30,31 +31,49 @@ class QuickJob:
     def fill(self, answers: dict) -> str:
         """Put the answers into the job text. A blank left empty keeps its starting answer."""
         given = {b.name: (answers.get(b.name) or "").strip() or b.default for b in self.blanks}
-        return BLANK.sub(lambda m: given.get(m.group(1), m.group(0)), self.text)
+
+        def put(m):
+            if m.group(1) not in given:
+                return m.group(0)
+            value = given[m.group(1)]
+            return quote_plus(value) if m.group(2) else value
+        return BLANK.sub(put, self.text)
 
     def ready(self) -> bool:
         """True when every blank has a starting answer, so the job can run without asking."""
         return all(b.default for b in self.blanks)
 
 
-TRADES = ("plumbers", "electricians", "builders", "landscapers", "painters", "cleaners",
-          "mechanics", "hairdressers", "barbers", "beauty salons", "cafes", "restaurants",
-          "dog groomers", "personal trainers", "removalists", "pool cleaners")
+TRADES = ("accountants", "air conditioning", "arborists", "barbers", "beauty salons", "bookkeepers",
+          "builders", "cafes", "car detailers", "carpenters", "carpet cleaners", "caterers",
+          "chiropractors", "cleaners", "concreters", "dentists", "dog groomers", "driving schools",
+          "electricians", "fencing", "florists", "gyms", "hairdressers", "handymen", "landscapers",
+          "lawn mowing", "locksmiths", "massage", "mechanics", "nail salons", "painters",
+          "pest control", "personal trainers", "photographers", "physiotherapists", "plasterers",
+          "plumbers", "pool cleaners", "pressure cleaning", "removalists", "restaurants", "roofers",
+          "solar installers", "tattoo studios", "tilers", "tree removal", "tutors", "vets",
+          "window cleaners", "yoga studios")
+
+SUBURBS = ("Gold Coast", "Arundel", "Ashmore", "Benowa", "Broadbeach", "Burleigh Heads", "Carrara",
+           "Coolangatta", "Coomera", "Currumbin", "Elanora", "Helensvale", "Hope Island", "Labrador",
+           "Main Beach", "Mermaid Beach", "Miami", "Mudgeeraba", "Nerang", "Ormeau", "Oxenford",
+           "Pacific Pines", "Palm Beach", "Pimpama", "Robina", "Runaway Bay", "Southport",
+           "Surfers Paradise", "Tugun", "Upper Coomera", "Varsity Lakes")
 
 BUILT_IN = (
     QuickJob(
         "Gold Coast leads",
-        "Go to google.com/maps and search for \"{business} in {area}\". In the results list on the "
+        "Open https://www.google.com/maps/search/{business|url}+in+{area|url} . In the results list on the "
         "left, a business that has a website shows a Website button; skip those. Scroll the list and "
-        "find {count} businesses with no Website button. The phone number is usually in the list "
+        "find {count} that have no Website button. The phone number is usually in the list "
         "too; only open a business if its phone isn't shown. For each one, give the business name, "
         "suburb and phone number.",
         "Businesses with no website, with their phone numbers. Pick a trade; the area can be any "
         "suburb.",
         (Blank("business", "What kind of business?", "plumbers", "one trade works best",
                choices=TRADES),
-         Blank("area", "Where?", "Gold Coast", "the whole Gold Coast, or a suburb like Coomera"),
-         Blank("count", "How many?", "5")),
+         Blank("area", "Where?", "Gold Coast", "the whole Gold Coast, or a suburb", choices=SUBURBS),
+         Blank("count", "How many?", "5", choices=("1", "3", "5", "10"))),
     ),
     QuickJob(
         "Fight-week check",
