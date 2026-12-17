@@ -37,6 +37,13 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python tools/check_live_view.py
 
+      - name: Probe Chrome window size (information only)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python tools/probe_window_size.py
+
       - name: Upload the ready-to-run app
         uses: actions/upload-artifact@v4
         with:

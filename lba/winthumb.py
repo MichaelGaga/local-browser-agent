@@ -45,6 +45,7 @@ if IS_WINDOWS:
     user32.IsWindow.argtypes = [HWND]
     user32.GetWindowRect.argtypes = [HWND, ctypes.POINTER(RECT)]
     user32.ClientToScreen.argtypes = [HWND, ctypes.POINTER(POINT)]
+    user32.GetClientRect.argtypes = [HWND, ctypes.POINTER(RECT)]
     user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(wintypes.DWORD)]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p,
@@ -135,7 +136,12 @@ def page_area(chrome_hwnd) -> Optional[tuple[int, int, int, int]]:
     l, t, r, b = max(best)[1]
     origin = POINT(0, 0)
     user32.ClientToScreen(chrome_hwnd, ctypes.byref(origin))
-    return l - origin.x, t - origin.y, r - origin.x, b - origin.y
+    inner = RECT()
+    user32.GetClientRect(chrome_hwnd, ctypes.byref(inner))
+    # Only the part inside Chrome's window really gets drawn. If Windows made the
+    # window smaller than the page (small screen), the shape check then says no.
+    return (max(l - origin.x, 0), max(t - origin.y, 0),
+            min(r - origin.x, inner.right), min(b - origin.y, inner.bottom))
 
 
 class Thumbnail:
