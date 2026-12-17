@@ -23,6 +23,16 @@ def _sub(name: str) -> Path:
     return p
 
 
+def leads_dir() -> Path:
+    """Where batch leads spreadsheets go: Documents/Local Browser Agent leads, easy to find."""
+    if os.environ.get("LBA_HOME"):
+        return _sub("leads")
+    docs = Path.home() / "Documents"
+    p = (docs if docs.is_dir() else data_dir()) / "Local Browser Agent leads"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def llama_dir() -> Path:
     """llama.cpp server program (downloaded on first run)."""
     return _sub("llama")

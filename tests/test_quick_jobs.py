@@ -44,7 +44,7 @@ def test_chips_in_window(monkeypatch):
     w = mw.MainWindow()
     w.cfg.saved_jobs = []
     w._build_quick_jobs()
-    assert [c.text() for c in w.quick_chips] == [j.title for j in qj.BUILT_IN]
+    assert [c.text() for c in w.quick_chips] == [j.title for j in qj.BUILT_IN] + ["Leads batch"]
     ran = []
     monkeypatch.setattr(w, "run_job", lambda: ran.append(w.job.toPlainText()))
 
@@ -80,7 +80,7 @@ def test_chips_in_window(monkeypatch):
     w.quick_chips[-1].click()
     assert ran[-1] == "Check my Gmail for new leads"
     w.delete_saved_job("Check my Gmail for new leads")
-    assert len(w.quick_chips) == len(qj.BUILT_IN)
+    assert len(w.quick_chips) == len(qj.BUILT_IN) + 1
 
     # Chips are off while a job runs.
     w.set_state("working", "Working")

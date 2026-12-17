@@ -28,6 +28,15 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Leads batch and new icon (0.4.9)
+
+The "Leads batch" quick job asks for a trade, the suburbs to cover (all ticked to start) and how
+many per suburb, then runs one short leads job per suburb, one after another, with no clicks.
+Every business with no website goes into one spreadsheet (CSV, opens in Excel) in
+Documents/Local Browser Agent leads, one file per trade. A business already in the file (same
+phone, or same name when no phone) is never added twice, even in a later batch. Stop ends the
+batch; two failed jobs in a row stop it too. The app has a new blue arrow icon.
+
 ## Faster leads job (0.4.8)
 
 The leads job no longer reads Google Maps by eye. It scrolls the results list, then uses Fara's

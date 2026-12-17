@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ..about import APP_NAME, VERSION
@@ -21,7 +21,7 @@ from ..browser import VIEW_H, VIEW_W, ZOOMS, BrowserSession
 from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
 from ..paths import log_path, resource, runs_dir
 from ..runner import JobRunner, Step
-from .. import quick_jobs, remote, winthumb
+from .. import batch, quick_jobs, remote, winthumb
 from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
@@ -390,6 +390,95 @@ class FillDialog(QDialog):
         self.go.setEnabled(all(box.text().strip() for box in self.boxes.values()))
 
 
+class BatchDialog(QDialog):
+    """Leads batch: a trade, the suburbs to cover and how many per suburb. Runs hands-off."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Leads batch")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        head = QLabel("Leads batch")
+        head.setStyleSheet("font-size:16px;font-weight:600")
+        tip = QLabel("Runs a short leads job for each suburb you tick, one after another, and saves "
+                     "every business with no website into one spreadsheet. Nobody is listed twice.")
+        tip.setWordWrap(True)
+        tip.setStyleSheet(f"color:{theme.MUTED}")
+        lay.addWidget(head)
+        lay.addWidget(tip)
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.trade = QComboBox()
+        self.trade.setEditable(True)
+        self.trade.addItems(quick_jobs.TRADES)
+        self.trade.setMaxVisibleItems(15)
+        self.trade.setCurrentText("plumbers")
+        self.trade.lineEdit().textChanged.connect(self._check)
+        self.count = QComboBox()
+        self.count.addItems(["3", "5", "10"])
+        self.count.setCurrentText("5")
+        form.addRow("What kind of business?", self.trade)
+        form.addRow("How many per suburb?", self.count)
+        lay.addLayout(form)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Suburbs"))
+        top.addStretch()
+        for label, on in (("Tick all", True), ("Untick all", False)):
+            b = QPushButton(label)
+            b.setObjectName("ghost")
+            b.setStyleSheet("padding:2px 10px; font-size:12px;")
+            b.clicked.connect(lambda _=False, v=on: self._tick_all(v))
+            top.addWidget(b)
+        lay.addLayout(top)
+        self.places = QListWidget()
+        for name in quick_jobs.SUBURBS[1:]:              # every suburb, not "Gold Coast" itself
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            self.places.addItem(item)
+        self.places.setFixedHeight(210)
+        self.places.itemChanged.connect(self._check)
+        lay.addWidget(self.places)
+        self.where = QLabel(f"Saved to {batch.LeadsSheet('plumbers').path.parent}")
+        self.where.setWordWrap(True)
+        self.where.setStyleSheet(f"color:{theme.FAINT}; font-size:12px;")
+        lay.addWidget(self.where)
+        row = QHBoxLayout()
+        cancel = QPushButton("Cancel")
+        self.go = QPushButton("Start batch")
+        self.go.setObjectName("primary")
+        self.go.setDefault(True)
+        cancel.clicked.connect(self.reject)
+        self.go.clicked.connect(self.accept)
+        row.addStretch()
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        lay.addLayout(row)
+        self.setMinimumWidth(460)
+        self._check()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.resize(self.width(), max(self.height(), self.sizeHint().height()))
+
+    def _tick_all(self, on: bool):
+        for i in range(self.places.count()):
+            self.places.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
+
+    def suburbs(self) -> list:
+        return [self.places.item(i).text() for i in range(self.places.count())
+                if self.places.item(i).checkState() == Qt.Checked]
+
+    def _check(self, *_):
+        n = len(self.suburbs())
+        self.go.setEnabled(bool(self.trade.currentText().strip()) and n > 0)
+        self.go.setText(f"Start batch ({n} suburbs)")
+
+    def make(self) -> "batch.Batch":
+        return batch.Batch(self.trade.currentText().strip(), self.suburbs(), self.count.currentText())
+
+
 def check_address(address: str) -> tuple[bool, str]:
     """Quick look at the other PC: is it there, what is it running, does it have Fara."""
     QGuiApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
@@ -602,6 +691,7 @@ class MainWindow(QMainWindow):
         self._last_frame: Optional[bytes] = None
         self._step_pics: list[tuple[str, Optional[str]]] = []
         self.answer_window: Optional[AnswerWindow] = None
+        self.batch: Optional[batch.Batch] = None
 
         self.setWindowTitle(f"{APP_NAME}  ·  {VERSION}")
         self.resize(1320, 840)
@@ -1095,6 +1185,9 @@ class MainWindow(QMainWindow):
             chip = self._chip(job.title, job.tip)
             chip.clicked.connect(lambda _=False, j=job: self.use_quick_job(j))
             self.quick_row.addWidget(chip)
+        chip = self._chip("Leads batch", "Leads for many suburbs in one go, saved to one spreadsheet")
+        chip.clicked.connect(self.start_batch)
+        self.quick_row.addWidget(chip)
         for saved in self.cfg.saved_jobs:
             chip = self._chip(saved["title"], saved["text"] + "\n\nRight-click to delete.", saved=True)
             chip.clicked.connect(lambda _=False, t=saved["text"]: self._run_text(t))
@@ -1158,6 +1251,52 @@ class MainWindow(QMainWindow):
         self._build_quick_jobs()
         self.status.setText("Deleted that saved job.")
 
+    # ---------- leads batch ----------
+
+    def start_batch(self):
+        if self.state != "ready":
+            self.status.setText("Start the batch once the agent is ready.")
+            return
+        dlg = BatchDialog(self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.batch = dlg.make()
+        self._next_in_batch()
+
+    def _next_in_batch(self):
+        b = self.batch
+        if b is None:
+            return
+        if b.finished():
+            self.batch = None
+            self.job_text = f"Leads batch: {b.trade}"
+            self._job_started = self._batch_started
+            self.run_dir = b.sheet.path.parent        # "Open run folder" opens the spreadsheet's folder
+            self._finish(b.summary(), None, ok=True)
+            self.set_state("ready", f"Batch done: {len(b.found)} new leads")
+            return
+        if b.done == 0:
+            self._batch_started = time.monotonic()
+        self.job.setPlainText(b.job_text())
+        self.run_job()
+        if self.state == "working":
+            self.status.setText(b.progress())
+            self.answer.setText(b.progress())
+        else:                                 # the browser wasn't open yet; try again shortly
+            QTimer.singleShot(3000, self._next_in_batch)
+
+    def _batch_job_ended(self, answer: str) -> bool:
+        """After each job in a batch: save its leads and start the next suburb. True if handled."""
+        b = self.batch
+        if b is None:
+            return False
+        where = b.current
+        new = b.record(answer, ok=bool(answer))
+        self.status.setText(f"{where}: {len(new)} new leads")
+        self.set_state("ready")
+        QTimer.singleShot(1500, self._next_in_batch)
+        return True
+
     # ---------- jobs ----------
 
     def run_job(self):
@@ -1194,6 +1333,8 @@ class MainWindow(QMainWindow):
         self.set_state("working", "Working on your job")
 
     def stop_job(self):
+        if self.batch:
+            self.batch.stopped = True
         if self.runner:
             self.runner.stop()
             self.status.setText("Stopping")
@@ -1298,12 +1439,16 @@ class MainWindow(QMainWindow):
     def _on_job_done(self, answer: str, run_dir):
         self.jobs_finished += 1
         self._hold_until = 0.0
+        if self._batch_job_ended(answer):
+            return
         self._finish(answer, run_dir, ok=True)
         self.set_state("ready", f"Done in {self.steps.count()} steps.")
 
     def _on_job_failed(self, msg: str, run_dir):
         self.jobs_finished += 1
         self._hold_until = 0.0
+        if self._batch_job_ended(""):
+            return
         self._finish(msg, run_dir, ok=False)
         self.set_state("ready", "The job stopped. Details are in the answer window.")
 

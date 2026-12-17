@@ -68,8 +68,8 @@ BUILT_IN = (
         "read_page_answer_question to ask: which businesses in the results have no Website link? Give "
         "each one's name and phone number exactly as written, and its suburb if shown. If you have "
         "fewer than {count}, scroll the list down 3 more times and ask again. Stop when you have "
-        "{count}, or the list ends. Don't list a business twice. Finish with each one's name, suburb "
-        "and phone number.",
+        "{count}, or the list ends. Don't list a business twice. Finish with one line for each "
+        "business, written as: name | suburb | phone.",
         "Businesses with no website, with their phone numbers. Pick a trade; the area can be any "
         "suburb.",
         (Blank("business", "What kind of business?", "plumbers", "one trade works best",
