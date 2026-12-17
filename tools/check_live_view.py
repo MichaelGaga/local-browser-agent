@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from playwright.sync_api import sync_playwright
 
 from lba import winthumb
-from lba.browser import KEEP_DRAWING, OUT_OF_SIGHT, VIEW_H, VIEW_W
+from lba.browser import KEEP_DRAWING, OUT_OF_SIGHT, VIEW_H, VIEW_W, WINDOW_BOUNDS
 from lba.paths import find_chrome
 
 PAGE = ("data:text/html,<body style='margin:0;background:%23ff0000'>"
@@ -41,6 +41,12 @@ def main() -> int:
             viewport={"width": VIEW_W, "height": VIEW_H}, **kw)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(PAGE)
+        cdp = ctx.new_cdp_session(page)            # same as browser.size_window, but not async
+        try:
+            wid = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": wid, "bounds": WINDOW_BOUNDS})
+        except Exception as e:
+            print("sizing failed:", e)
         time.sleep(2)
 
         hwnd = None

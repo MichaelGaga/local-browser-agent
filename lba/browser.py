@@ -10,6 +10,7 @@ browser in its own window" in Settings to see the real window too.
 """
 
 import asyncio
+import logging
 import threading
 import time
 from concurrent.futures import Future
@@ -19,6 +20,8 @@ from .config import Config
 from .control import Control
 from .live import LiveFeed
 from .paths import chrome_profile_dir, find_chrome, profile_dir
+
+log = logging.getLogger(__name__)
 
 VIEW_W, VIEW_H = 1440, 900
 
@@ -30,8 +33,23 @@ KEEP_DRAWING = ["--disable-backgrounding-occluded-windows", "--disable-renderer-
 # so the whole 1440x900 page fits on more screens when the pane shows Chrome itself.
 # The window is a little bigger than the page, for Chrome's own bars; the page sits in
 # its top-left corner. 1090 tall still fits a 1080-high screen (Windows allows +20).
-OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={VIEW_W + 20},{VIEW_H + 190}",
+WINDOW_W, WINDOW_H = VIEW_W + 20, VIEW_H + 190
+OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={WINDOW_W},{WINDOW_H}",
                 "--force-device-scale-factor=1"]
+# Chrome trims its first window to fit the screen's free area (above the taskbar), which
+# can cut the page's bottom rows off. Sizing it again once it's open gets the full height.
+WINDOW_BOUNDS = {"left": -32000, "top": -32000, "width": WINDOW_W, "height": WINDOW_H}
+
+
+async def size_window(context, page) -> None:
+    """Gives the out-of-sight Chrome window its full size. Harmless if it can't."""
+    try:
+        cdp = await context.new_cdp_session(page)
+        wid = (await cdp.send("Browser.getWindowForTarget"))["windowId"]
+        await cdp.send("Browser.setWindowBounds", {"windowId": wid, "bounds": WINDOW_BOUNDS})
+        await cdp.detach()
+    except Exception as e:                      # an old Chrome, or the page closed
+        log.info("Couldn't size Chrome's window: %s", e)
 
 
 def make_env(cfg: Config):
@@ -51,6 +69,8 @@ def make_env(cfg: Config):
                 self.config.browser_data_dir, **kw)
             pages = self._context.pages
             self._page = pages[0] if pages else await self._context.new_page()
+            if not cfg.browser_window:
+                await size_window(self._context, self._page)
 
     return AppBrowser(
         viewport_width=VIEW_W, viewport_height=VIEW_H, headless=False,
