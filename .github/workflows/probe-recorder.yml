@@ -17,6 +17,11 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m playwright install chromium
+      - name: Check the app's own browser
+        continue-on-error: true
+        run: python tools/check_recorder.py
+        env:
+          PYTHONIOENCODING: utf-8
       - name: Probe
         run: python tools/probe_recorder.py
         env:

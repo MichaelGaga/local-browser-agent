@@ -115,6 +115,8 @@ class Act:
         for key in ("label", "text", "placeholder"):
             if t.get(key):
                 return f"“{t[key][:60]}”"
+        if t.get("role") in ("combobox", "searchbox"):
+            return "the search box"
         return {"input": "the box", "textarea": "the box", "a": "the link", "button": "the button",
                 "select": "the list"}.get(t.get("tag", ""), "the page")
 
@@ -313,8 +315,8 @@ def add_event(acts: list, ev: dict) -> None:
     act = Act(kind, dict(ev.get("target") or {}), str(ev.get("value", "")))
     last = acts[-1] if acts else None
     same = last is not None and last.target.get("css") == act.target.get("css") and last.kind == kind
-    if kind == "type" and same:
-        last.value = act.value
+    if kind == "type" and last is not None and last.kind == "type" and same_box(last.target, act.target):
+        last.value, last.target = act.value, act.target   # still typing (sites can swap the box's id)
         return
     if kind == "scroll" and same:
         last.value = str(int(float(last.value or 0)) + int(float(act.value or 0)))
@@ -328,6 +330,13 @@ def add_event(acts: list, ev: dict) -> None:
 
 def real_page(url: str) -> bool:
     return url.startswith(("http://", "https://", "file:"))
+
+
+def same_box(a: dict, b: dict) -> bool:
+    if a.get("css") and a.get("css") == b.get("css"):
+        return True
+    return a.get("tag") == b.get("tag") and any(a.get(k) and a.get(k) == b.get(k)
+                                                  for k in ("role", "name", "placeholder", "label"))
 
 
 class Recorder:

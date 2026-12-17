@@ -53,6 +53,19 @@ def test_tapped_words_become_fill_ins_everywhere():
     assert [b.name for b in rec.blanks] == ["business"]
 
 
+def test_typing_stays_one_step_when_the_box_changes_its_id():
+    # Seen on Google Maps: the box had id "ucc-1" for the first letter, then none.
+    acts = []
+    r.add_event(acts, {"kind": "type", "target": {"tag": "input", "id": "ucc-1", "role": "combobox", "css": "#ucc-1"},
+                       "value": "p"})
+    r.add_event(acts, {"kind": "type", "target": {"tag": "input", "role": "combobox", "css": "div > input"},
+                       "value": "plumbers in Coomera"})
+    assert len(acts) == 1 and acts[0].value == "plumbers in Coomera"
+    assert acts[0].words() == "Type “plumbers in Coomera” in the search box"
+    r.add_event(acts, {"kind": "type", "target": {"tag": "textarea", "css": "t"}, "value": "hi"})
+    assert len(acts) == 2
+
+
 def test_guessing_names_and_runs():
     assert r.guess_blank("Coomera", set())[:2] == ("area", "Which suburb?")
     assert r.guess_blank("plumbers", set())[0] == "business"
