@@ -528,6 +528,7 @@ class RecordingDialog(QDialog):
         self.name = QLineEdit(self.rec.title)
         self.name.textChanged.connect(self._check)
         self.question = QLineEdit(recorder.MAPS_QUESTION if recorder.is_maps(acts) else "")
+        self.question.setCursorPosition(0)
         self.question.setPlaceholderText("Optional: a question to ask of the last page")
         self.question.setToolTip("After the steps, the model reads the last page once and answers this.\n"
                                  "Leave it empty and the replay just does the steps.")

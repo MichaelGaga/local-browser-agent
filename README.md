@@ -28,6 +28,19 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Teach by showing (0.5.0)
+
+- Press **● Record** above the browser, then do the job yourself in the left pane. Each click,
+  typing and scroll is written down by which button or box you used, not where it was on screen.
+- Press **■ Stop recording**. Tap the words you typed (a trade or suburb is tapped for you) to
+  make them fill-ins, name it and Save. It becomes a **▶** chip under the job box.
+- Press the chip, pick the fill-ins (several suburbs? split them with commas) and it replays each
+  one straight away, with no model: about 7 seconds a suburb on Google Maps.
+- A Maps recording asks one question of the last page (which businesses have no website) and
+  saves the leads to the same spreadsheet folder as the batch.
+- If a site changes and a button can't be found, the agent does just that one step and the
+  recording learns the new button.
+
 ## Leads batch and new icon (0.4.9)
 
 The "Leads batch" quick job asks for a trade, the suburbs to cover (all ticked to start) and how
