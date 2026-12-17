@@ -85,6 +85,7 @@ QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox {{
 QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {{ border:1px solid {ACCENT}; }}
 QPlainTextEdit#bare {{ background:transparent; border:none; padding:4px 2px; font-size:14px; }}
 QPlainTextEdit#answer {{ background:transparent; border:none; padding:2px; font-size:14px; }}
+QTextBrowser#answer {{ background:transparent; border:none; padding:4px; font-size:15px; color:{TEXT}; selection-background-color:{tint(ACCENT, 110)}; }}
 QLineEdit#addressBar {{ border-radius:17px; padding:7px 14px; background:{RAISED}; }}
 QComboBox::drop-down {{ border:none; width:26px; }}
 QComboBox QAbstractItemView {{ background:{RAISED}; border:1px solid {BORDER}; border-radius:8px;

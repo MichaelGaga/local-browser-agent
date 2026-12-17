@@ -48,6 +48,7 @@ def test_window_flow(tmp_path, monkeypatch):
     shot = tmp_path / "screenshot_1_pre.png"
     Image.new("RGB", (1440, 900), (40, 90, 160)).save(shot)
     w.jobs_started = 1
+    w.job_text = w.job.toPlainText()          # what run_job keeps
     w.set_state("working", "Working on your job")
     w._on_step(Step(1, "I should open the weather site.", "Open https://bom.gov.au", {}, shot))
     w._on_step(Step(2, "The forecast is on the page.", "Read the page: tomorrow's forecast", {}, shot))
@@ -65,9 +66,24 @@ def test_window_flow(tmp_path, monkeypatch):
     assert not w.shot.live                     # held: you're looking at a step
     assert "Watch it work" in w.guide.bubble.title.text()
 
-    w._on_job_done("Tomorrow: sunny, 29 degrees.", tmp_path)
+    w._on_job_done("Tomorrow: sunny, 29 degrees.\n\n- Max 29\n- Rain 0 mm", tmp_path)
     _pump(app)
-    assert w.answer.toPlainText() == "Tomorrow: sunny, 29 degrees."
+    assert w.answer_text.startswith("Tomorrow: sunny") and w.answer.text() == "Tomorrow: sunny, 29 degrees."
+    # The answer opens in its own window, with the page as it ended plus each step's picture.
+    aw = w.answer_window
+    assert aw is not None and aw.isVisible() and aw.isWindow()
+    assert "Max 29" in aw.text.toPlainText() and "Find tomorrow's forecast" in aw.asked.text()
+    assert (tmp_path / "final_page.jpg").exists()
+    assert aw.strip.count() == 3 and aw.strip.item(0).text() == "End"
+    assert aw.picture.image is not None and aw.picture.image.pixelColor(10, 10).red() > 150
+    aw.strip.setCurrentRow(1)
+    assert aw.caption.text().startswith("Step 2") and aw.picture.image.pixelColor(10, 10).blue() > 120
+    aw.copy_text()
+    assert "Rain 0 mm" in app.clipboard().text()
+    aw.close()
+    w.show_answer()
+    assert aw.isVisible() and w.open_answer_btn.isEnabled()
+    aw.close()
     assert w.run_btn.isEnabled()
     assert "Your answer" in w.guide.bubble.title.text()
     out = os.environ.get("LBA_SHOT")

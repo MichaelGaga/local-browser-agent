@@ -25,6 +25,7 @@ from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
 from . import keys, theme
+from .answer_window import FINAL_NAME, AnswerWindow
 from .guide import Guide, GuideStep
 
 # Who drives the browser: (colour, words in the bar above it)
@@ -435,6 +436,11 @@ class MainWindow(QMainWindow):
         self.run_dir: Optional[Path] = None
         self._cancel_setup = False
         self._answer_box = {}
+        self.answer_text = ""
+        self.job_text = ""
+        self._last_frame: Optional[bytes] = None
+        self._step_pics: list[tuple[str, Optional[str]]] = []
+        self.answer_window: Optional[AnswerWindow] = None
 
         self.setWindowTitle(f"{APP_NAME}  ·  {VERSION}")
         self.resize(1320, 840)
@@ -604,28 +610,27 @@ class MainWindow(QMainWindow):
         split.setStretchFactor(1, 1)
         lay.addWidget(split, 1)
 
-        # The answer, with Copy and Open run folder.
-        ans_card, al = self._card(spacing=6, margins=(16, 12, 12, 12))
-        ans_head = QHBoxLayout()
-        ans_head.addWidget(theme.card_title("Answer"))
-        ans_head.addStretch()
-        copy = QPushButton("  Copy")
-        copy.setObjectName("ghost")
-        copy.setIcon(theme.icon("copy", theme.MUTED, 15))
-        copy.clicked.connect(lambda: self.answer.selectAll() or self.answer.copy())
+        # The answer opens in its own window; this bar shows its first line and reopens it.
+        ans_card, al = self._card(spacing=6, margins=(16, 10, 12, 10))
+        ans_row = QHBoxLayout()
+        ans_row.setSpacing(12)
+        ans_row.addWidget(theme.card_title("Answer"))
+        self.answer = QLabel("The answer opens in its own window when the job is done")
+        self.answer.setObjectName("muted")
+        self.answer.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        ans_row.addWidget(self.answer, 1)
         self.folder_btn = QPushButton("  Open run folder")
         self.folder_btn.setObjectName("ghost")
         self.folder_btn.setIcon(theme.icon("folder", theme.MUTED, 15))
         self.folder_btn.clicked.connect(lambda: _open(self.run_dir or runs_dir()))
-        ans_head.addWidget(copy)
-        ans_head.addWidget(self.folder_btn)
-        al.addLayout(ans_head)
-        self.answer = QPlainTextEdit()
-        self.answer.setObjectName("answer")
-        self.answer.setReadOnly(True)
-        self.answer.setPlaceholderText("The answer lands here when the job is done")
-        self.answer.setFixedHeight(64)
-        al.addWidget(self.answer)
+        self.open_answer_btn = QPushButton("  Open answer")
+        self.open_answer_btn.setObjectName("primary")
+        self.open_answer_btn.setIcon(theme.icon("search", "#FFFFFF", 15))
+        self.open_answer_btn.setEnabled(False)
+        self.open_answer_btn.clicked.connect(self.show_answer)
+        ans_row.addWidget(self.folder_btn)
+        ans_row.addWidget(self.open_answer_btn)
+        al.addLayout(ans_row)
         lay.addWidget(ans_card)
         self.setCentralWidget(root)
         self.set_state("setup")
@@ -676,8 +681,9 @@ class MainWindow(QMainWindow):
                       "sending or booking anything, a pop-up asks you first.",
                       lambda: self.steps, lambda: self.jobs_finished > 0),
             GuideStep("answer", "Your answer",
-                      "The result shows here. Every screenshot and step is saved in the run folder.",
-                      lambda: self.answer, lambda: False, button="Got it"),
+                      "The answer opens in its own window, with the page as the job ended and every "
+                      "step's picture. Copy or save any of them. Open answer here brings it back.",
+                      lambda: self.open_answer_btn, lambda: False, button="Got it"),
         ]
 
     # ---------- state ----------
@@ -842,7 +848,12 @@ class MainWindow(QMainWindow):
             return
         self.steps.clear()
         self.step_count.setText("0")
-        self.answer.clear()
+        self.answer_text = ""
+        self.job_text = job
+        self._last_frame = None
+        self._step_pics = []
+        self.answer.setText("Working on it")
+        self.open_answer_btn.setEnabled(False)
         self._hold_until = 0.0
         self.jobs_started += 1
         b = self.bridge
@@ -880,12 +891,14 @@ class MainWindow(QMainWindow):
         item.setData(theme.ACTION, step.action)
         item.setData(theme.THOUGHT, step.thought)
         item.setToolTip(step.thought)
+        self._step_pics.append((f"Step {step.number}: {step.action}", str(step.screenshot) if step.screenshot else None))
         self.steps.addItem(item)
         self.steps.setCurrentItem(item)
         self.step_count.setText(str(self.steps.count()))
         self.status.setText(f"Step {step.number}: {step.action}")
 
     def _on_frame(self, data: bytes):
+        self._last_frame = data
         if time.monotonic() >= self._hold_until:
             self.shot.show_bytes(data, live=True)
 
@@ -956,14 +969,37 @@ class MainWindow(QMainWindow):
     def _on_job_done(self, answer: str, run_dir):
         self.jobs_finished += 1
         self._hold_until = 0.0
-        self.answer.setPlainText(answer)
+        self._finish(answer, run_dir, ok=True)
         self.set_state("ready", f"Done in {self.steps.count()} steps.")
 
     def _on_job_failed(self, msg: str, run_dir):
         self.jobs_finished += 1
         self._hold_until = 0.0
-        self.answer.setPlainText(msg)
-        self.set_state("ready", "The job stopped. Details are in the answer box.")
+        self._finish(msg, run_dir, ok=False)
+        self.set_state("ready", "The job stopped. Details are in the answer window.")
+
+    def _finish(self, text: str, run_dir, ok: bool):
+        self.answer_text = text
+        self._answer_ok = ok
+        if run_dir:
+            self.run_dir = Path(run_dir)
+            if self._last_frame:                  # keep the page as the job ended
+                try:
+                    self.run_dir.mkdir(parents=True, exist_ok=True)
+                    (self.run_dir / FINAL_NAME).write_bytes(self._last_frame)
+                except OSError:
+                    pass
+        first = next((line.strip(" -*#") for line in text.splitlines() if line.strip()), "")
+        self.answer.setText(first or "No answer came back")
+        self.answer.setToolTip(text)
+        self.open_answer_btn.setEnabled(True)
+        self.show_answer()
+
+    def show_answer(self):
+        if self.answer_window is None:
+            self.answer_window = AnswerWindow(self)
+        self.answer_window.show_result(self.job_text, self.answer_text, self.run_dir, self._step_pics,
+                                       ok=getattr(self, "_answer_ok", True))
 
     def showEvent(self, e):
         # Never open bigger than the screen.

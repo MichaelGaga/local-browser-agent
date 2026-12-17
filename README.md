@@ -28,6 +28,13 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## The answer window (0.4.2)
+
+When a job ends, the answer opens in its own window. The text is on the left. On the
+right is the page as the job ended, with every step's picture in a strip under it.
+Click a picture to see it big, double-click to open it full size, or copy or save it.
+Press **Open answer** at the bottom of the main window to bring it back.
+
 ## The browser in the left pane (0.4)
 
 - It's a real browser you can click, scroll and type in. It stays open between jobs, so you can sign in to sites once and the agent uses them.
