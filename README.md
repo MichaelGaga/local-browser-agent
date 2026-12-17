@@ -1,1 +1,52 @@
-# local-browser-agent
+# Local Browser Agent (proof of concept)
+
+A free AI that drives a web browser for you, running on your own graphics card.
+You type a job, it opens its own browser, clicks and types its way through, and gives you the answer.
+
+## Start it
+1. Double-click **Build EXE.bat** (once, about 5 minutes). It puts **Local Browser Agent** on your desktop.
+2. Open it. The pop-up guide takes it from there.
+
+First run downloads about 9 GB (llama.cpp, the Fara model, and the agent's own browser).
+It resumes if your internet drops.
+
+You need: Windows, an NVIDIA card, Python (python.org, tick "Add to PATH") and Git (git-scm.com).
+
+## Using a PC on your network (Ollama)
+On first open, pick **On another PC on my network** and type that PC's address (e.g. `10.0.0.20`).
+Press **Check**. This laptop then only gets the agent's browser (about 150 MB).
+
+On the PC with the graphics card, Ollama has to accept network connections: turn on
+**Expose Ollama to the network** in Ollama's settings (or set `OLLAMA_HOST=0.0.0.0` and restart Ollama).
+
+The app downloads the model on that PC for you. To do it by hand instead:
+
+    ollama pull hf.co/bartowski/Fara1.5-9B-GGUF:Q6_K
+
+The app then makes a copy called `fara-agent` with 32K working memory, and checks the model
+can see pictures. If Ollama can't run Fara's vision part, run this app on that PC instead,
+pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
+address it shows (it ends in `:5077`).
+
+## The browser in the left pane (0.4)
+
+- It's a real browser you can click, scroll and type in. It stays open between jobs, so you can sign in to sites once and the agent uses them.
+- It uses your installed Google Chrome with its own profile (your own Chrome profile isn't touched). If Chrome isn't installed, it uses the browser the app downloaded.
+- While the agent works, click the page or press **Take control** to step in. Press **Hand back** and it carries on, looking at the page fresh.
+- If a page asks you to prove you're human (Google's "unusual traffic" page, a reCAPTCHA, a Cloudflare check), the agent stops and hands it to you. It never tries those itself.
+- Right-click menus and file-picker windows don't show in the pane. Tick "Also show the browser in its own window" in Settings for those.
+
+## What's inside
+- **Model:** Microsoft Fara 1.5 9B at 6-bit (MIT licence), made for driving browsers.
+- **Runner:** llama.cpp, started hidden in the background, stopped when you close the app.
+- **Memory cap:** the model is kept under 12 GB of graphics memory (change it in Settings).
+  If it goes over, the app restarts it with less working memory.
+- **Agent:** Microsoft's own Fara loop with Playwright. It stops and asks before buying, sending or booking anything.
+- **Sign-ins:** the agent's browser keeps its own profile, so a site you sign in to there stays signed in.
+
+## Where things are
+Everything lives in `%LOCALAPPDATA%\Local Browser Agent`: the model, the browser, and a `runs`
+folder with every screenshot and step of every job. Delete that folder to start over.
+
+## Not built yet
+Saved replays (repeat a job that worked without the model) come after the proof of concept passes.

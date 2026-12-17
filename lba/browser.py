@@ -1,0 +1,260 @@
+"""The one browser the app keeps open, shared by you and the agent.
+
+It opens when the app starts and stays open between jobs, so you can browse, sign in
+to sites and pass checks yourself, then give Fara a job in the same browser.
+
+It uses your installed Google Chrome (with its own profile, kept apart from yours) and
+falls back to the browser the app downloaded if Chrome isn't installed. The Chrome
+window sits out of sight and is shown in the app's left pane; tick "Also show the
+browser in its own window" in Settings to see the real window too.
+"""
+
+import asyncio
+import threading
+import time
+from concurrent.futures import Future
+from typing import Callable, Optional
+
+from .config import Config
+from .control import Control
+from .live import LiveFeed
+from .paths import chrome_profile_dir, find_chrome, profile_dir
+
+VIEW_W, VIEW_H = 1440, 900
+
+# Keep drawing even though the window is out of sight, so the pane stays live.
+KEEP_DRAWING = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                "--disable-background-timer-throttling",
+                "--disable-features=CalculateNativeWinOcclusion"]
+OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={VIEW_W},{VIEW_H + 140}"]
+
+
+def make_env(cfg: Config):
+    from fara.environments.playwright import PlaywrightEnvironment
+
+    chrome = find_chrome()
+
+    class AppBrowser(PlaywrightEnvironment):
+        async def _init_persistent_browser(self) -> None:
+            args = list(KEEP_DRAWING)
+            if not cfg.browser_window:
+                args += OUT_OF_SIGHT
+            kw = dict(headless=False, args=args, viewport={"width": VIEW_W, "height": VIEW_H})
+            if chrome:
+                kw["executable_path"] = chrome
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                self.config.browser_data_dir, **kw)
+            pages = self._context.pages
+            self._page = pages[0] if pages else await self._context.new_page()
+
+    return AppBrowser(
+        viewport_width=VIEW_W, viewport_height=VIEW_H, headless=False,
+        browser_channel="chromium", start_page=cfg.start_page, single_tab_mode=True,
+        browser_data_dir=str(chrome_profile_dir() if chrome else profile_dir()))
+
+
+class BrowserSession:
+    """Runs the browser on its own thread. Everything here is safe to call from the window."""
+
+    def __init__(self, cfg: Config, *,
+                 on_frame: Callable[[bytes], None] = lambda b: None,
+                 on_driver: Callable[[str, str], None] = lambda who, why: None,
+                 on_turn: Callable[[str], None] = lambda why: None,
+                 on_url: Callable[[str], None] = lambda u: None,
+                 on_failed: Callable[[str], None] = lambda e: None,
+                 env_factory=None):
+        self.cfg = cfg
+        self.on_frame, self.on_url, self.on_failed = on_frame, on_url, on_failed
+        self.on_driver, self.on_turn = on_driver, on_turn
+        self.env_factory = env_factory or (lambda: make_env(cfg))
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.env = None
+        self.feed: Optional[LiveFeed] = None
+        self.control: Optional[Control] = None
+        self.ready = threading.Event()
+        self.error = ""
+        self._thread: Optional[threading.Thread] = None
+        self._closing: Optional[asyncio.Event] = None
+        self._last_url = ""
+        self._mouse_buttons = 0
+
+    # ---------- life ----------
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._main, daemon=True)
+        self._thread.start()
+
+    def _main(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        try:
+            self.loop.run_until_complete(self._life())
+        finally:
+            self.loop.close()
+
+    async def _life(self) -> None:
+        self._closing = asyncio.Event()
+        self.control = Control(self.on_driver, self.on_turn)
+        try:
+            self.env = self.env_factory()
+            await self.env.initialize()
+            self.env._lba_control = self.control
+            context = getattr(self.env, "_context", None)
+            if context is not None:
+                context.on("page", lambda p: asyncio.ensure_future(self._new_tab(p)))
+            self.feed = LiveFeed(self.env, self.on_frame, width=VIEW_W, height=VIEW_H)
+            self.feed.start()
+        except Exception as e:
+            self.error = _plain(e)
+            self.ready.set()
+            self.on_failed(self.error)
+            return
+        self.ready.set()
+        watcher = asyncio.ensure_future(self._watch_url())
+        await self._closing.wait()
+        watcher.cancel()
+        if self.feed:
+            await self.feed.stop()
+        try:
+            await self.env.close()
+        except Exception:
+            pass
+
+    def close(self, wait: float = 5.0) -> None:
+        if self.loop and self._closing and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._closing.set)
+            if self._thread:
+                self._thread.join(wait)
+
+    @property
+    def is_open(self) -> bool:
+        return self.ready.is_set() and not self.error and self.loop is not None
+
+    def submit(self, coro) -> Future:
+        """Runs a coroutine on the browser's thread."""
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def _call(self, fn, *a) -> None:
+        if self.is_open:
+            self.loop.call_soon_threadsafe(fn, *a)
+
+    async def _new_tab(self, page) -> None:
+        # A link you clicked opened a new tab: show it. (Fara's own tab changes are
+        # handled by Fara.)
+        if not self.control.you_drive or page is getattr(self.env, "_page", None):
+            return
+        try:
+            await self.env._swap_to_new_page(page)
+            await self.env._controller.on_new_page(page)
+        except Exception:
+            pass
+
+    async def _watch_url(self) -> None:
+        while True:
+            page = getattr(self.env, "_page", None)
+            url = getattr(page, "url", "") if page is not None else ""
+            if url and url != self._last_url:
+                self._last_url = url
+                self.on_url(url)
+            await asyncio.sleep(0.5)
+
+    # ---------- who drives ----------
+
+    def take_control(self, why: str = "") -> None:
+        self._call(self.control.take, why)
+
+    def hand_back(self) -> None:
+        self._call(self.control.give_back)
+
+    # ---------- your mouse and keys ----------
+
+    def mouse(self, kind: str, u: float, v: float, button: str = "left", clicks: int = 1,
+              modifiers: int = 0) -> None:
+        """kind: press, release or move. u, v: where on the picture, 0..1."""
+        if not self.is_open:
+            return
+        bit = {"left": 1, "right": 2, "middle": 4}.get(button, 0)
+        if kind == "press":
+            self._mouse_buttons |= bit
+        elif kind == "release":
+            self._mouse_buttons &= ~bit
+        x, y = self.feed.to_page(u, v)
+        params = {"type": {"press": "mousePressed", "release": "mouseReleased", "move": "mouseMoved"}[kind],
+                  "x": x, "y": y, "modifiers": modifiers, "buttons": self._mouse_buttons,
+                  "button": button if kind != "move" else ("left" if self._mouse_buttons & 1 else "none"),
+                  "clickCount": clicks if kind != "move" else 0}
+        self.submit(self.feed.send("Input.dispatchMouseEvent", params))
+
+    def wheel(self, u: float, v: float, dx: float, dy: float) -> None:
+        if not self.is_open:
+            return
+        x, y = self.feed.to_page(u, v)
+        self.submit(self.feed.send("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}))
+
+    def key(self, events: list) -> None:
+        """events: CDP key events made by ui.keys (press and release)."""
+        if not self.is_open:
+            return
+
+        async def go():
+            for e in events:
+                await self.feed.send("Input.dispatchKeyEvent", e)
+        self.submit(go())
+
+    def type_text(self, text: str) -> None:
+        if self.is_open and text:
+            self.submit(self.feed.send("Input.insertText", {"text": text}))
+
+    # ---------- the bar above the pane ----------
+
+    def go_to(self, address: str) -> None:
+        url = address.strip()
+        if not url:
+            return
+        if " " in url or "." not in url:
+            from urllib.parse import quote_plus
+            url = "https://www.bing.com/search?q=" + quote_plus(url)
+        elif "://" not in url:
+            url = "https://" + url
+        self._page_call(lambda p: p.goto(url, wait_until="commit"))
+
+    def back(self) -> None:
+        self._page_call(lambda p: p.go_back(wait_until="commit"))
+
+    def forward(self) -> None:
+        self._page_call(lambda p: p.go_forward(wait_until="commit"))
+
+    def reload(self) -> None:
+        self._page_call(lambda p: p.reload(wait_until="commit"))
+
+    def _page_call(self, make) -> None:
+        if not self.is_open:
+            return
+
+        async def go():
+            page = getattr(self.env, "_page", None)
+            if page is None:
+                return
+            try:
+                await make(page)
+            except Exception:
+                pass
+        self.submit(go())
+
+
+def _plain(e: Exception) -> str:
+    text = f"{type(e).__name__}: {e}"
+    if "Executable doesn't exist" in text:
+        return "The agent's browser isn't installed. Run setup again."
+    if "ProcessSingleton" in text or "user data directory is already in use" in text:
+        return "The agent's browser is already open in another copy of this app. Close that one first."
+    return "The browser didn't open: " + text
+
+
+def wait_open(session: BrowserSession, secs: float = 60) -> bool:
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        if session.ready.wait(0.2):
+            return session.is_open
+    return False

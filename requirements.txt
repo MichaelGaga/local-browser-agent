@@ -1,0 +1,5 @@
+PySide6>=6.6
+requests>=2.31
+Pillow>=10.1
+# Microsoft's Fara agent, pinned to the Fara1.5 release commit (brings Playwright 1.51 with it)
+fara @ git+https://github.com/microsoft/fara.git@a675d6d

@@ -1,0 +1,1010 @@
+"""The app window: type a job, press Run, watch each step, get the answer."""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+
+from ..about import APP_NAME, VERSION
+from ..browser import BrowserSession
+from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
+from ..paths import log_path, resource, runs_dir
+from ..runner import JobRunner, Step
+from .. import remote
+from ..remote import RemoteError, RemoteServer
+from ..server import LlamaServer, ServerError
+from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
+from . import keys, theme
+from .guide import Guide, GuideStep
+
+# Who drives the browser: (colour, words in the bar above it)
+DRIVER = {"idle": (theme.MUTED, "Your browser. Sign in to sites here once and the agent can use them."),
+          "agent": (theme.BLUE, "The agent is driving. Click the page or press Take control to step in."),
+          "you": (theme.GREEN, "You're driving. The agent waits. Press Hand back when you're done."),
+          "turn": (theme.AMBER, "Your turn: {why}. Do it in the browser below, then press Hand back.")}
+
+PILL = {"setup": (theme.AMBER, "Setting up"), "loading": (theme.AMBER, "Loading model"),
+        "ready": (theme.GREEN, "Ready"), "working": (theme.BLUE, "Working"),
+        "error": (theme.RED, "Needs attention")}
+
+
+class Bridge(QObject):
+    """Carries messages from worker threads to the window."""
+    setup_progress = Signal(float, str)
+    setup_done = Signal(str)          # "" = ok, else the error to show
+    server_status = Signal(str)
+    server_ready = Signal(object)      # GB the model uses, or None if unknown
+    server_failed = Signal(str)
+    step = Signal(object)
+    frame = Signal(bytes)             # a live picture of the browser
+    driver = Signal(str, str)         # who drives now ("idle", "agent", "you"), and why
+    turn = Signal(str)                # the page needs you (e.g. a "prove you're human" check)
+    url = Signal(str)
+    browser_failed = Signal(str)
+    question = Signal(str)
+    job_done = Signal(str, object)
+    job_failed = Signal(str, object)
+
+
+class LiveView(QWidget):
+    """The browser, painted to fit whatever room the window gives it, and clickable.
+    Your mouse and keys go to the page. It never asks for more room, so the window
+    can't grow by itself."""
+
+    def __init__(self):
+        super().__init__()
+        self.image: Optional[QImage] = None
+        self.message = "The browser opens here once setup is done"
+        self.live = False             # False while you're looking at an older step's picture
+        self.driver = "idle"
+        self.session: Optional[BrowserSession] = None
+        self.on_touch = lambda: None  # called when you click or type in the page
+        self._img_rect = QRect()
+        self._last_move = 0.0
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.setMinimumSize(320, 200)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+
+    def show_bytes(self, data: bytes, live: bool) -> None:
+        img = QImage.fromData(data)
+        if not img.isNull():
+            self.image, self.live = img, live
+            self.update()
+
+    def show_file(self, path: str) -> None:
+        img = QImage(path)
+        if not img.isNull():
+            self.image, self.live = img, False
+            self.update()
+
+    def show_message(self, text: str) -> None:
+        self.image, self.message, self.live = None, text, False
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect()
+        frame = QPainterPath()
+        frame.addRoundedRect(r.adjusted(0, 0, -1, -1), 12, 12)
+        p.setClipPath(frame)
+        p.fillRect(r, QColor("#0E1117"))
+        if self.image is None:
+            self._img_rect = QRect()
+            p.setPen(QColor(theme.MUTED))
+            p.setFont(theme.font(13))
+            p.drawText(r.adjusted(30, 0, -30, 0), Qt.AlignCenter | Qt.TextWordWrap, self.message)
+            return
+        img = self.image.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        x, y = (r.width() - img.width()) // 2, (r.height() - img.height()) // 2
+        self._img_rect = QRect(x, y, img.width(), img.height())
+        p.drawImage(x, y, img)
+        if not self.live:
+            tag, color = "STEP PICTURE", QColor(theme.FAINT)
+        elif self.driver == "agent":
+            tag, color = "AGENT DRIVING", QColor(theme.ACCENT)
+        elif self.driver == "you":
+            tag, color = "YOU'RE DRIVING", QColor("#10B981")
+        else:
+            tag, color = "YOUR BROWSER", QColor("#3A4152")
+        p.setFont(theme.font(10, QFont.Bold))
+        w = p.fontMetrics().horizontalAdvance(tag) + 30
+        pill = QRect(x + 12, y + 12, w, 24)
+        p.setPen(Qt.NoPen)
+        color.setAlpha(235)
+        p.setBrush(color)
+        p.drawRoundedRect(pill, 12, 12)
+        p.setBrush(QColor("white"))
+        p.drawEllipse(pill.x() + 10, pill.y() + 9, 6, 6)
+        p.setPen(QColor("white"))
+        p.drawText(pill.adjusted(14, 0, 0, 0), Qt.AlignCenter, tag)
+
+    # ---- your mouse and keys go to the page ----
+
+    def _spot(self, pos):
+        r = self._img_rect
+        if r.isEmpty() or not self.live or self.session is None:
+            return None
+        u, v = (pos.x() - r.x()) / r.width(), (pos.y() - r.y()) / r.height()
+        if not (0 <= u <= 1 and 0 <= v <= 1):
+            return None
+        return u, v
+
+    @staticmethod
+    def _button(b) -> str:
+        return {Qt.LeftButton: "left", Qt.RightButton: "right", Qt.MiddleButton: "middle"}.get(b, "none")
+
+    def _mouse(self, kind, e, clicks=1):
+        spot = self._spot(e.position())
+        if spot is None:
+            return False
+        if kind == "press":
+            self.setFocus()
+            self.on_touch()
+        self.session.mouse(kind, spot[0], spot[1], self._button(e.button()), clicks,
+                           keys.modifiers(e.modifiers()))
+        return True
+
+    def mousePressEvent(self, e):
+        if not self._mouse("press", e):
+            super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if not self._mouse("press", e, clicks=2):
+            super().mouseDoubleClickEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if not self._mouse("release", e, clicks=1):
+            super().mouseReleaseEvent(e)
+
+    def mouseMoveEvent(self, e):
+        now = time.monotonic()
+        if e.buttons() == Qt.NoButton and now - self._last_move < 0.05:
+            return
+        self._last_move = now
+        self._mouse("move", e)
+
+    def wheelEvent(self, e):
+        spot = self._spot(e.position())
+        if spot is None:
+            return
+        self.on_touch()
+        d = e.angleDelta()
+        self.session.wheel(spot[0], spot[1], -d.x(), -d.y())
+
+    def keyPressEvent(self, e):
+        if not self.live or self.session is None:
+            return super().keyPressEvent(e)
+        out = keys.translate(e)
+        if out is None:
+            return
+        self.on_touch()
+        kind, data = out
+        if kind == "text":
+            self.session.type_text(data)
+        else:
+            self.session.key(data)
+
+    def focusNextPrevChild(self, _next):
+        return False          # Tab goes to the page, not to the app's next box
+
+
+class AskDialog(QDialog):
+    """Fara stops before anything you can't undo and asks. This is that question."""
+
+    def __init__(self, parent, question: str):
+        super().__init__(parent)
+        self.setWindowTitle("The agent needs your OK")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        q = QLabel(question)
+        q.setWordWrap(True)
+        q.setStyleSheet("font-size:16px;font-weight:600")
+        lay.addWidget(q)
+        lay.addWidget(QLabel("Tell it what to do (or just press Go ahead):"))
+        self.reply = QLineEdit()
+        lay.addWidget(self.reply)
+        row = QHBoxLayout()
+        stop = QPushButton("Stop the job")
+        go = QPushButton("Go ahead")
+        go.setObjectName("primary")
+        stop.clicked.connect(self.reject)
+        go.clicked.connect(self.accept)
+        row.addWidget(stop)
+        row.addStretch()
+        row.addWidget(go)
+        lay.addLayout(row)
+        self.resize(480, 200)
+
+    def answer(self) -> str:
+        if self.exec() != QDialog.Accepted:
+            return ""
+        return self.reply.text().strip() or "Yes, go ahead."
+
+
+def check_address(address: str) -> tuple[bool, str]:
+    """Quick look at the other PC: is it there, what is it running, does it have Fara."""
+    QGuiApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
+    try:
+        base = remote.normalize(address)
+        kind = remote.detect(base)
+        models = remote.list_models(base, kind)
+        if kind == "ollama":
+            have = [m for m in models if "fara" in m.lower()]
+            head = f"Found Ollama {remote.ollama_version(base)} at {remote.short(base)}."
+            if any(m.startswith(OLLAMA_AGENT_NAME) for m in have):
+                return True, head + " It already has fara-agent set up."
+            if have:
+                return True, head + " It has Fara; the app sets up fara-agent when it starts."
+            return True, head + " Fara isn't on it yet; the app will download it there (about 8 GB)."
+        return True, (f"Found a llama.cpp server at {remote.short(base)} running "
+                      f"{', '.join(models) or 'no model'}.")
+    except RemoteError as e:
+        return False, str(e)
+    finally:
+        QGuiApplication.restoreOverrideCursor()
+
+
+class AddressRow(QWidget):
+    """Address box, a Check button and the result under it."""
+
+    def __init__(self, address: str):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        self.edit = QLineEdit(address)
+        self.edit.setPlaceholderText("e.g. 10.0.0.20  (Ollama's port 11434 is added for you)")
+        check = QPushButton("Check")
+        check.clicked.connect(self.check)
+        row.addWidget(self.edit, 1)
+        row.addWidget(check)
+        lay.addLayout(row)
+        self.result = QLabel("")
+        self.result.setWordWrap(True)
+        self.result.hide()
+        lay.addWidget(self.result)
+        self.ok = False
+
+    def text(self) -> str:
+        return self.edit.text().strip()
+
+    def check(self) -> bool:
+        self.ok, msg = check_address(self.text())
+        self.result.setStyleSheet(f"color:{theme.GREEN if self.ok else theme.RED}; background:transparent")
+        self.result.setText(msg)
+        self.result.show()
+        return self.ok
+
+
+class WhereDialog(QDialog):
+    """First run: where does the model run? One tap, plus the address if it's another PC."""
+
+    def __init__(self, parent, cfg: Config):
+        super().__init__(parent)
+        self.cfg = cfg
+        self.setWindowTitle("Where does the model run?")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 20)
+        lay.setSpacing(12)
+        head = QLabel("Where does the AI model run?")
+        head.setStyleSheet("font-size:18px;font-weight:600")
+        lay.addWidget(head)
+        self.here = QPushButton("On this PC\nDownloads the model here (about 9 GB). Needs an NVIDIA card.")
+        self.there = QPushButton("On another PC on my network\nUses that PC's Ollama. This PC only runs "
+                                 "the agent's browser.")
+        for b in (self.here, self.there):
+            b.setObjectName("choice")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            lay.addWidget(b)
+        self.address = AddressRow(cfg.server_address)
+        self.address.hide()
+        lay.addWidget(self.address)
+        self.there.toggled.connect(self.address.setVisible)
+        if cfg.server_mode == "remote":
+            self.there.setChecked(True)
+        else:
+            self.here.setChecked(True)
+        go = QPushButton("Continue")
+        go.setObjectName("primary")
+        go.clicked.connect(self._go)
+        lay.addWidget(go)
+        self.resize(540, 300)
+
+    def _go(self):
+        if self.there.isChecked():
+            if not self.address.check():
+                return
+            self.cfg.server_mode = "remote"
+            self.cfg.server_address = self.address.text()
+        else:
+            self.cfg.server_mode = "local"
+        self.cfg.save()
+        self.accept()
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, parent, cfg: Config):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(600)
+        self.cfg = cfg
+        form = QFormLayout(self)
+        form.setContentsMargins(22, 20, 22, 18)
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(12)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.form = form
+        self.where = QComboBox()
+        self.where.addItem("This PC", "local")
+        self.where.addItem("Another PC on my network", "remote")
+        self.where.setCurrentIndex(1 if cfg.server_mode == "remote" else 0)
+        self.address = AddressRow(cfg.server_address)
+        self.remote_model = QLineEdit(cfg.remote_model)
+        self.remote_model.setToolTip("The Ollama name the app pulls on the other PC. "
+                                     f"Default: {OLLAMA_PULL_NAME}")
+        self.share = QCheckBox("Share this PC's model on my network (so a laptop can use it)")
+        self.share.setChecked(cfg.share_on_network)
+        self.model = QComboBox()
+        for key, m in MODELS.items():
+            self.model.addItem(f"{m.label}  ({m.size_gb:.1f} GB download)", key)
+        self.model.setCurrentIndex(list(MODELS).index(cfg.model) if cfg.model in MODELS else 0)
+        self.cap = QDoubleSpinBox()
+        self.cap.setRange(4, 48)
+        self.cap.setSuffix(" GB")
+        self.cap.setValue(cfg.vram_cap_gb)
+        self.browser_window = QCheckBox("Also show the browser in its own window, as well as in the app")
+        self.browser_window.setChecked(cfg.browser_window)
+        self.start_page = QLineEdit(cfg.start_page)
+        form.addRow("Model runs on", self.where)
+        form.addRow("Address of that PC", self.address)
+        form.addRow("Ollama model", self.remote_model)
+        form.addRow("Model", self.model)
+        form.addRow("Keep the model under", self.cap)
+        form.addRow("", self.share)
+        form.addRow("", self.browser_window)
+        form.addRow("Start page", self.start_page)
+        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Save).setObjectName("primary")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        form.addRow(btns)
+        self.where.currentIndexChanged.connect(self._toggle)
+        self._toggle()
+
+    def _toggle(self):
+        far = self.where.currentData() == "remote"
+        for w in (self.address, self.remote_model):
+            self.form.setRowVisible(w, far)
+        for w in (self.model, self.cap, self.share):
+            self.form.setRowVisible(w, not far)
+        self.adjustSize()
+
+    def accept(self):
+        if self.where.currentData() == "remote" and not self.address.check():
+            return
+        super().accept()
+
+    def apply(self) -> bool:
+        """Saves; returns True if the model needs restarting. (self.browser_changed says
+        whether the browser needs reopening.)"""
+        self.browser_changed = (self.browser_window.isChecked() != self.cfg.browser_window
+                                or (self.start_page.text().strip() or "https://www.bing.com/") != self.cfg.start_page)
+        new_model = self.model.currentData()
+        new_where = self.where.currentData()
+        restart = (new_model != self.cfg.model or self.cap.value() != self.cfg.vram_cap_gb
+                   or new_where != self.cfg.server_mode or self.address.text() != self.cfg.server_address
+                   or self.remote_model.text().strip() != self.cfg.remote_model
+                   or self.share.isChecked() != self.cfg.share_on_network)
+        self.cfg.server_mode = new_where
+        self.cfg.server_address = self.address.text()
+        self.cfg.remote_model = self.remote_model.text().strip() or OLLAMA_PULL_NAME
+        self.cfg.share_on_network = self.share.isChecked()
+        self.cfg.model = new_model
+        self.cfg.vram_cap_gb = self.cap.value()
+        self.cfg.browser_window = self.browser_window.isChecked()
+        self.cfg.start_page = self.start_page.text().strip() or "https://www.bing.com/"
+        self.cfg.save()
+        return restart
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.cfg = Config.load()
+        self.server = self._make_server()
+        self.runner: Optional[JobRunner] = None
+        self.bridge = Bridge()
+        self.state = "setup"
+        self.jobs_started = 0
+        self.jobs_finished = 0
+        self.run_dir: Optional[Path] = None
+        self._cancel_setup = False
+        self._answer_box = {}
+
+        self.setWindowTitle(f"{APP_NAME}  ·  {VERSION}")
+        self.resize(1320, 840)
+        theme.load_fonts()
+        QApplication.setFont(theme.font(13))
+        self.setStyleSheet(theme.stylesheet())
+        self._build()
+        self._wire()
+        self.guide = Guide(self, self._guide_steps(), self.cfg.guide_done, self.cfg.save)
+        QTimer.singleShot(200, self.begin)
+
+    def _make_server(self):
+        return RemoteServer(self.cfg) if self.cfg.server_mode == "remote" else LlamaServer(self.cfg)
+
+    @property
+    def far(self) -> bool:
+        return self.cfg.server_mode == "remote"
+
+    # ---------- layout ----------
+
+    @staticmethod
+    def _card(spacing: int = 10, margins=(16, 14, 16, 16)):
+        f = QFrame()
+        f.setObjectName("card")
+        lay = QVBoxLayout(f)
+        lay.setContentsMargins(*margins)
+        lay.setSpacing(spacing)
+        return f, lay
+
+    def _build(self):
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(18, 14, 18, 18)
+        lay.setSpacing(12)
+
+        # Top bar: name, state, where the model is, guide and settings.
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(QPixmap(str(resource("icon.png"))).scaled(26, 26, Qt.KeepAspectRatio,
+                                                                  Qt.SmoothTransformation))
+        logo.setStyleSheet("background:transparent")
+        brand = QLabel(APP_NAME)
+        brand.setObjectName("brand")
+        ver = QLabel(VERSION.split(" ")[0])
+        ver.setObjectName("version")
+        self.pill = QLabel()
+        self.pill.setObjectName("pill")
+        self.status = QLabel("Starting")
+        self.status.setObjectName("muted")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long text never widens the window
+        self.gpu = QLabel()
+        self.gpu.setObjectName("chip")
+        self.gpu.hide()                # shows once there's something to say
+        guide_btn = QPushButton()
+        guide_btn.setObjectName("icon")
+        guide_btn.setIcon(theme.icon("help", theme.MUTED))
+        guide_btn.setToolTip("Show the guide again")
+        guide_btn.clicked.connect(lambda: self.guide.restart())
+        settings = QPushButton("  Settings")
+        settings.setIcon(theme.icon("gear", theme.TEXT, 16))
+        settings.clicked.connect(self.open_settings)
+        top.addWidget(logo)
+        top.addWidget(brand)
+        top.addWidget(ver)
+        top.addSpacing(14)
+        top.addWidget(self.pill)
+        top.addWidget(self.status, 1)
+        top.addWidget(self.gpu)
+        top.addWidget(guide_btn)
+        top.addWidget(settings)
+        lay.addLayout(top)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        lay.addWidget(self.progress)
+
+        # The job box, with Run and Stop beside it.
+        job_card, jl = self._card(margins=(14, 10, 12, 10))
+        job_row = QHBoxLayout()
+        job_row.setSpacing(12)
+        self.job = QPlainTextEdit()
+        self.job.setObjectName("bare")
+        self.job.setPlaceholderText("Type a job for the agent, e.g. Go to bom.gov.au and tell me tomorrow's Gold Coast forecast")
+        self.job.setFixedHeight(62)
+        btns = QVBoxLayout()
+        btns.setSpacing(6)
+        self.run_btn = QPushButton("  Run job")
+        self.run_btn.setObjectName("primary")
+        self.run_btn.setIcon(theme.icon("play", "#FFFFFF", 14))
+        self.run_btn.setMinimumWidth(140)
+        self.stop_btn = QPushButton("  Stop")
+        self.stop_btn.setObjectName("ghost")
+        self.stop_btn.setIcon(theme.icon("stop", theme.MUTED, 12))
+        self.stop_btn.setEnabled(False)
+        btns.addWidget(self.run_btn)
+        btns.addWidget(self.stop_btn)
+        job_row.addWidget(self.job, 1)
+        job_row.addLayout(btns)
+        jl.addLayout(job_row)
+        lay.addWidget(job_card)
+
+        # Left: the browser. Right: the steps.
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        pane, pl = self._card(spacing=10, margins=(12, 12, 12, 12))
+        pane.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        nav = QHBoxLayout()
+        nav.setSpacing(4)
+        self.back_btn, self.fwd_btn, self.reload_btn = QPushButton(), QPushButton(), QPushButton()
+        for b, name, tip in ((self.back_btn, "back", "Back"), (self.fwd_btn, "forward", "Forward"),
+                             (self.reload_btn, "reload", "Reload")):
+            b.setObjectName("icon")
+            b.setIcon(theme.icon(name, theme.MUTED))
+            b.setToolTip(tip)
+            nav.addWidget(b)
+        nav.addSpacing(6)
+        self.address = QLineEdit()
+        self.address.setObjectName("addressBar")
+        self.address.setPlaceholderText("Type an address or a search and press Enter")
+        self.address.addAction(theme.icon("search", theme.FAINT, 16), QLineEdit.LeadingPosition)
+        self.address.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        nav.addWidget(self.address, 1)
+        pl.addLayout(nav)
+        drv = QHBoxLayout()
+        drv.setSpacing(10)
+        self.driver_bar = QLabel()
+        self.driver_bar.setObjectName("driver")
+        self.driver_bar.setWordWrap(True)
+        self.driver_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.control_btn = QPushButton("Take control")
+        self.control_btn.setObjectName("primary")
+        self.control_btn.hide()
+        drv.addWidget(self.driver_bar, 1)
+        drv.addWidget(self.control_btn)
+        pl.addLayout(drv)
+        self.shot = LiveView()
+        self.shot.on_touch = self._touched
+        pl.addWidget(self.shot, 1)
+        self.browser: Optional[BrowserSession] = None
+        self.who = "idle"
+        self._hold_until = 0.0       # after you click a step, live pictures wait a few seconds
+
+        steps_card, sl = self._card(spacing=8, margins=(12, 14, 8, 10))
+        steps_card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        head = QHBoxLayout()
+        head.setContentsMargins(4, 0, 6, 0)
+        head.addWidget(theme.card_title("Steps"))
+        head.addStretch()
+        self.step_count = QLabel("0")
+        self.step_count.setObjectName("count")
+        head.addWidget(self.step_count)
+        sl.addLayout(head)
+        self.steps = theme.StepList("Each step the agent takes shows up here.\nClick one to see what it saw.")
+        self.steps.setWordWrap(True)
+        self.steps.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.steps.currentItemChanged.connect(self._show_step)
+        self.steps.itemClicked.connect(self._step_clicked)
+        sl.addWidget(self.steps, 1)
+        split.addWidget(pane)
+        split.addWidget(steps_card)
+        split.setSizes([860, 400])
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 1)
+        lay.addWidget(split, 1)
+
+        # The answer, with Copy and Open run folder.
+        ans_card, al = self._card(spacing=6, margins=(16, 12, 12, 12))
+        ans_head = QHBoxLayout()
+        ans_head.addWidget(theme.card_title("Answer"))
+        ans_head.addStretch()
+        copy = QPushButton("  Copy")
+        copy.setObjectName("ghost")
+        copy.setIcon(theme.icon("copy", theme.MUTED, 15))
+        copy.clicked.connect(lambda: self.answer.selectAll() or self.answer.copy())
+        self.folder_btn = QPushButton("  Open run folder")
+        self.folder_btn.setObjectName("ghost")
+        self.folder_btn.setIcon(theme.icon("folder", theme.MUTED, 15))
+        self.folder_btn.clicked.connect(lambda: _open(self.run_dir or runs_dir()))
+        ans_head.addWidget(copy)
+        ans_head.addWidget(self.folder_btn)
+        al.addLayout(ans_head)
+        self.answer = QPlainTextEdit()
+        self.answer.setObjectName("answer")
+        self.answer.setReadOnly(True)
+        self.answer.setPlaceholderText("The answer lands here when the job is done")
+        self.answer.setFixedHeight(64)
+        al.addWidget(self.answer)
+        lay.addWidget(ans_card)
+        self.setCentralWidget(root)
+        self.set_state("setup")
+        self._show_driver("idle", "")
+
+    def _wire(self):
+        b = self.bridge
+        b.setup_progress.connect(self._on_setup_progress)
+        b.setup_done.connect(self._on_setup_done)
+        b.server_status.connect(lambda t: self.status.setText(t))
+        b.server_ready.connect(self._on_server_ready)
+        b.server_failed.connect(self._on_server_failed)
+        b.step.connect(self._on_step)
+        b.frame.connect(self._on_frame)
+        b.driver.connect(self._show_driver)
+        b.turn.connect(self._on_turn)
+        b.url.connect(self._show_url)
+        b.browser_failed.connect(self._on_browser_failed)
+        self.control_btn.clicked.connect(self._control_clicked)
+        self.back_btn.clicked.connect(lambda: self.browser and self.browser.back())
+        self.fwd_btn.clicked.connect(lambda: self.browser and self.browser.forward())
+        self.reload_btn.clicked.connect(lambda: self.browser and self.browser.reload())
+        self.address.returnPressed.connect(self._go_address)
+        b.question.connect(self._on_question)
+        b.job_done.connect(self._on_job_done)
+        b.job_failed.connect(self._on_job_failed)
+        self.run_btn.clicked.connect(self.run_job)
+        self.stop_btn.clicked.connect(self.stop_job)
+
+    def _guide_steps(self):
+        return [
+            GuideStep("setup", "Getting everything ready",
+                      "First time only. On this PC I'm getting the agent's own browser. The model comes "
+                      "from the PC you picked (or is downloaded here, about 9 GB, if it runs on this PC). "
+                      "Nothing for you to do; it picks up where it left off if cut off.",
+                      lambda: self.pill, lambda: self.state in ("ready", "working")),
+            GuideStep("type", "Type a job",
+                      "Say what to do in plain words, with the site if you know it. "
+                      "One clear goal works best.",
+                      lambda: self.job, lambda: bool(self.job.toPlainText().strip()) or self.jobs_started > 0),
+            GuideStep("run", "Press Run job",
+                      "The agent starts working in the browser on the left, where you can watch it.",
+                      lambda: self.run_btn, lambda: self.jobs_started > 0),
+            GuideStep("watch", "Watch it work",
+                      "Each step lands here. Click one to see what the agent saw. To step in, just click "
+                      "the browser (or press Take control); press Hand back and it carries on. If a page "
+                      "wants you to prove you're human, it stops and hands it to you. Before buying, "
+                      "sending or booking anything, a pop-up asks you first.",
+                      lambda: self.steps, lambda: self.jobs_finished > 0),
+            GuideStep("answer", "Your answer",
+                      "The result shows here. Every screenshot and step is saved in the run folder.",
+                      lambda: self.answer, lambda: False, button="Got it"),
+        ]
+
+    # ---------- state ----------
+
+    def set_state(self, state: str, text: str = ""):
+        self.state = state
+        color, label = PILL[state]
+        self.pill.setText(f"\u25CF  {label}")
+        self.pill.setStyleSheet(theme.soft_label_style(color, 30, border=color))
+        if text:
+            self.status.setText(text)
+        busy = state == "working"
+        self.run_btn.setEnabled(state == "ready")
+        self.stop_btn.setEnabled(busy)
+        self.job.setReadOnly(busy)
+
+    def _update_gpu(self, used: Optional[float] = None):
+        self.gpu.show()
+        if self.far:
+            txt = f"Model on {self.cfg.server_address or 'the other PC'}"
+            if used:
+                txt += f"  ·  using {used:.1f} GB there"
+            self.gpu.setText(txt)
+            return
+        g = gpu_info()
+        if not g:
+            self.gpu.setText("No NVIDIA card found")
+            return
+        txt = f"{g['name']}"
+        if used is not None:
+            txt += f"  ·  model using {used:.1f} GB (cap {self.cfg.vram_cap_gb:.0f} GB)"
+        self.gpu.setText(txt)
+
+    # ---------- setup and model ----------
+
+    def begin(self):
+        if not self.cfg.server_mode:
+            if WhereDialog(self, self.cfg).exec() != QDialog.Accepted:
+                self.set_state("error", "Pick where the model runs in Settings to get started.")
+                return
+            self.server = self._make_server()
+        self._update_gpu()
+        if everything_ready(self.cfg):
+            self.start_server()
+            return
+        self.set_state("setup", "Downloading what the agent needs (first run only)")
+        self.progress.show()
+        self._cancel_setup = False
+
+        def work():
+            try:
+                run_all(self.cfg, self.bridge.setup_progress.emit, lambda: self._cancel_setup)
+                self.bridge.setup_done.emit("")
+            except SetupError as e:
+                self.bridge.setup_done.emit(str(e))
+            except Exception as e:
+                self.bridge.setup_done.emit(f"Setup hit a problem: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_setup_progress(self, frac: float, text: str):
+        self.progress.show()
+        self.progress.setValue(int(frac * 1000))
+        self.status.setText(text)
+
+    def _on_setup_done(self, err: str):
+        self.progress.hide()
+        if err:
+            self.set_state("error", err)
+            if QMessageBox.question(self, "Setup didn't finish", f"{err}\n\nTry again?") == QMessageBox.Yes:
+                self.begin()
+            return
+        self.start_server()
+
+    def open_browser(self):
+        """Opens the shared browser (once). It stays open between jobs."""
+        if self.browser is not None:
+            return
+        b = self.bridge
+        self.shot.show_message("Opening the browser")
+        self.browser = BrowserSession(self.cfg, on_frame=b.frame.emit, on_driver=b.driver.emit,
+                                      on_turn=b.turn.emit, on_url=b.url.emit,
+                                      on_failed=b.browser_failed.emit)
+        self.shot.session = self.browser
+        self.browser.start()
+
+    def close_browser(self):
+        if self.browser is not None:
+            self.browser.close()
+            self.browser = None
+            self.shot.session = None
+            self.shot.show_message("The browser is closed")
+
+    def _on_browser_failed(self, err: str):
+        self.shot.show_message(err)
+        self.status.setText(err)
+        self.close_browser()
+
+    def start_server(self):
+        self.open_browser()
+        self.set_state("loading", "Connecting to the other PC" if self.far
+                       else "Loading the model onto your graphics card")
+        self._cancel_setup = False
+
+        def work():
+            try:
+                if self.far:
+                    used = self.server.start(self.bridge.server_status.emit,
+                                             self.bridge.setup_progress.emit, lambda: self._cancel_setup)
+                else:
+                    used = self.server.start(self.bridge.server_status.emit)
+                self.bridge.server_ready.emit(used)
+            except (ServerError, RemoteError) as e:
+                self.bridge.server_failed.emit(str(e))
+            except Exception as e:
+                self.bridge.server_failed.emit(f"The model didn't start: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_server_ready(self, used: Optional[float]):
+        self.progress.hide()
+        self._update_gpu(used)
+        if self.far:
+            size = f", using {used:.1f} GB there" if used else ""
+            self.set_state("ready", f"Connected to {self.cfg.server_address}{size}. Type a job and press Run.")
+            return
+        over = used > self.cfg.vram_cap_gb
+        note = (f"Over your {self.cfg.vram_cap_gb:.0f} GB cap. Pick a lighter model in Settings."
+                if over else "Type a job and press Run.")
+        if self.cfg.share_on_network:
+            note = f"Shared on your network: on the laptop, use address {self.server.shared_address()}. " + note
+        self.set_state("ready", f"Model ready ({used:.1f} GB). {note}")
+
+    def _on_server_failed(self, err: str):
+        self.progress.hide()
+        self.set_state("error", err)
+        if self.far:
+            box = QMessageBox(QMessageBox.Warning, "Couldn't use the other PC's model", err, parent=self)
+            change = box.addButton("Change settings", QMessageBox.AcceptRole)
+            retry = box.addButton("Try again", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Close)
+            box.exec()
+            if box.clickedButton() is change:
+                self.open_settings()
+            elif box.clickedButton() is retry:
+                self.start_server()
+            return
+        QMessageBox.warning(self, "The model didn't start", f"{err}\n\nThe log is at {log_path().parent}.")
+
+    # ---------- jobs ----------
+
+    def run_job(self):
+        job = self.job.toPlainText().strip()
+        if not job:
+            self.job.setFocus()
+            return
+        if self.browser is None or (self.browser.ready.is_set() and not self.browser.is_open):
+            self.browser = None
+            self.open_browser()
+            self.status.setText("Opening the browser first. Press Run job again in a moment.")
+            return
+        if not self.browser.is_open:
+            self.status.setText("The browser is still opening. Press Run job again in a moment.")
+            return
+        self.steps.clear()
+        self.step_count.setText("0")
+        self.answer.clear()
+        self._hold_until = 0.0
+        self.jobs_started += 1
+        b = self.bridge
+        self.runner = JobRunner(self.cfg, self.server.endpoint_config(),
+                                on_step=b.step.emit, ask=self._ask_from_worker,
+                                on_done=b.job_done.emit, on_error=b.job_failed.emit,
+                                session=self.browser)
+        self.run_dir = self.runner.start(job)
+        self.set_state("working", "Working on your job")
+
+    def stop_job(self):
+        if self.runner:
+            self.runner.stop()
+            self.status.setText("Stopping")
+
+    def _ask_from_worker(self, question: str) -> str:
+        """Called on the worker thread; waits for the pop-up's answer."""
+        done = threading.Event()
+        self._answer_box = {"event": done, "reply": ""}
+        self.bridge.question.emit(question)
+        done.wait()
+        return self._answer_box["reply"]
+
+    def _on_question(self, question: str):
+        self.status.setText("Waiting for your OK")
+        reply = AskDialog(self, question).answer()
+        self._answer_box["reply"] = reply
+        self._answer_box["event"].set()
+        self.status.setText("Working on your job" if reply else "Stopping")
+
+    def _on_step(self, step: Step):
+        item = QListWidgetItem(f"{step.number}. {step.action}\n{step.thought[:220]}")
+        item.setData(Qt.UserRole, str(step.screenshot) if step.screenshot else "")
+        item.setData(theme.NUMBER, str(step.number))
+        item.setData(theme.ACTION, step.action)
+        item.setData(theme.THOUGHT, step.thought)
+        item.setToolTip(step.thought)
+        self.steps.addItem(item)
+        self.steps.setCurrentItem(item)
+        self.step_count.setText(str(self.steps.count()))
+        self.status.setText(f"Step {step.number}: {step.action}")
+
+    def _on_frame(self, data: bytes):
+        if time.monotonic() >= self._hold_until:
+            self.shot.show_bytes(data, live=True)
+
+    # ---------- who drives ----------
+
+    def _show_driver(self, who: str, why: str):
+        self.who = who
+        self.shot.driver = who
+        key = "turn" if who == "you" and why else who
+        color, text = DRIVER[key]
+        self.driver_bar.setText(text.format(why=why.rstrip(".")))
+        self.driver_bar.setStyleSheet(
+            f"background:{theme.tint(color, 26)}; color:{theme.TEXT if key == 'idle' else color};"
+            f" border:1px solid {theme.tint(color, 60)};")
+        self.control_btn.setIcon(theme.icon("pointer", "#FFFFFF", 15))
+        self.control_btn.setVisible(who in ("agent", "you"))
+        self.control_btn.setText("Hand back" if who == "you" else "Take control")
+        self.shot.update()
+        if who == "you":
+            self.status.setText("You're driving. The agent waits for you.")
+        elif who == "agent" and self.state == "working":
+            self.status.setText("The agent is driving again")
+
+    def _control_clicked(self):
+        if not self.browser:
+            return
+        if self.who == "you":
+            self.browser.hand_back()
+        else:
+            self.browser.take_control("")
+
+    def _touched(self):
+        """You clicked or typed in the page: if the agent was driving, you take over."""
+        self._hold_until = 0.0
+        if self.who == "agent" and self.browser:
+            self.browser.take_control("")
+
+    def _on_turn(self, why: str):
+        QApplication.alert(self, 0)
+        self.raise_()
+        self.activateWindow()
+        self.shot.setFocus()
+
+    def _show_url(self, url: str):
+        if not self.address.hasFocus():
+            self.address.setText(url)
+            self.address.setCursorPosition(0)        # show the start of the address, not the end
+
+    def _go_address(self):
+        if self.browser:
+            self._touched()
+            self.browser.go_to(self.address.text())
+            self.shot.setFocus()
+
+    def _step_clicked(self, item: QListWidgetItem):
+        self._hold_until = time.monotonic() + 5     # let you look at that step first
+        self._show_step(item)
+
+    def _show_step(self, item: Optional[QListWidgetItem], _prev=None):
+        if not item:
+            return
+        if self.state == "working" and time.monotonic() >= self._hold_until:
+            return                                    # the live view is showing
+        path = item.data(Qt.UserRole)
+        if path and Path(path).exists():
+            self.shot.show_file(path)
+
+    def _on_job_done(self, answer: str, run_dir):
+        self.jobs_finished += 1
+        self._hold_until = 0.0
+        self.answer.setPlainText(answer)
+        self.set_state("ready", f"Done in {self.steps.count()} steps.")
+
+    def _on_job_failed(self, msg: str, run_dir):
+        self.jobs_finished += 1
+        self._hold_until = 0.0
+        self.answer.setPlainText(msg)
+        self.set_state("ready", "The job stopped. Details are in the answer box.")
+
+    def showEvent(self, e):
+        # Never open bigger than the screen.
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen and (self.width() > screen.width() or self.height() > screen.height()):
+            self.resize(min(self.width(), screen.width() - 20), min(self.height(), screen.height() - 40))
+            self.move(screen.topLeft())
+        super().showEvent(e)
+
+    # ---------- settings / close ----------
+
+    def open_settings(self):
+        dlg = SettingsDialog(self, self.cfg)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        restart = dlg.apply()
+        if self.state == "working":
+            return
+        if dlg.browser_changed:
+            self.close_browser()
+        if restart or self.state == "error":
+            self.server.stop()
+            self.server = self._make_server()
+            self.begin()
+        elif dlg.browser_changed:
+            self.open_browser()
+
+    def closeEvent(self, e):
+        self._cancel_setup = True
+        if self.runner and self.runner.busy():
+            self.runner.stop()
+        self.close_browser()
+        self.server.stop()
+        super().closeEvent(e)
+
+
+def _open(path: Path):
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        os.startfile(str(path))  # noqa: S606 - opens Explorer
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])

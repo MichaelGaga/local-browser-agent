@@ -1,0 +1,208 @@
+"""Opens the real window off-screen and walks it through a job, so the buttons,
+guide and step list are checked without a graphics card or a browser."""
+
+import os
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+from PySide6.QtWidgets import QApplication
+
+from lba.runner import Step
+from lba.ui import main_window as mw
+
+
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _pump(app, secs=0.6):
+    end = time.time() + secs
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.02)
+
+
+def test_window_flow(tmp_path, monkeypatch):
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    monkeypatch.setattr(mw, "gpu_info", lambda: {"name": "NVIDIA GeForce RTX 4090", "total_gb": 24.0, "used_gb": 1.2})
+    w = mw.MainWindow()
+    w.show()
+    _pump(app)
+    assert w.state == "setup" and not w.run_btn.isEnabled()
+    assert w.guide.bubble.isVisible() and "Getting everything ready" in w.guide.bubble.title.text()
+
+    w._on_server_ready(9.6)
+    _pump(app)
+    assert w.run_btn.isEnabled()
+    assert "9.6 GB" in w.gpu.text()
+    assert "Type a job" in w.guide.bubble.title.text()
+
+    w.job.setPlainText("Find tomorrow's forecast")
+    _pump(app)
+    assert "Press Run" in w.guide.bubble.title.text()
+
+    # Pretend a job ran: steps arrive, then the answer.
+    shot = tmp_path / "screenshot_1_pre.png"
+    Image.new("RGB", (1440, 900), (40, 90, 160)).save(shot)
+    w.jobs_started = 1
+    w.set_state("working", "Working on your job")
+    w._on_step(Step(1, "I should open the weather site.", "Open https://bom.gov.au", {}, shot))
+    w._on_step(Step(2, "The forecast is on the page.", "Read the page: tomorrow's forecast", {}, shot))
+    _pump(app)
+    assert w.steps.count() == 2 and not w.run_btn.isEnabled() and w.stop_btn.isEnabled()
+    # While working, the picture pane shows the live feed; a clicked step holds for a moment.
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", (1440, 900), (200, 30, 30)).save(buf, "JPEG")
+    w._on_frame(buf.getvalue())
+    assert w.shot.image is not None and w.shot.live
+    w._step_clicked(w.steps.item(0))
+    assert not w.shot.live and w.shot.image.pixelColor(10, 10).blue() > 120
+    w._on_frame(buf.getvalue())
+    assert not w.shot.live                     # held: you're looking at a step
+    assert "Watch it work" in w.guide.bubble.title.text()
+
+    w._on_job_done("Tomorrow: sunny, 29 degrees.", tmp_path)
+    _pump(app)
+    assert w.answer.toPlainText() == "Tomorrow: sunny, 29 degrees."
+    assert w.run_btn.isEnabled()
+    assert "Your answer" in w.guide.bubble.title.text()
+    out = os.environ.get("LBA_SHOT")
+    if out:
+        w.grab().save(out)
+    w.server.stop()
+    w.close()
+
+
+def test_other_pc_choice_and_settings(monkeypatch):
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    monkeypatch.setattr(mw, "check_address", lambda a: (True, f"Found Ollama 0.40.23 at {a}:11434."))
+    w = mw.MainWindow()
+    w.show()
+
+    # First-run question: pick "another PC", type the address, Continue.
+    d = mw.WhereDialog(w, w.cfg)
+    d.show()
+    d.there.setChecked(True)
+    d.address.edit.setText("10.0.0.20")
+    _pump(app, 0.2)
+    assert d.address.isVisible()
+    out = os.environ.get("LBA_SHOT_DIR")
+    if out:
+        d.grab().save(f"{out}/where.png")
+    d._go()
+    assert w.cfg.server_mode == "remote" and w.cfg.server_address == "10.0.0.20"
+    assert "Found Ollama" in d.address.result.text()
+
+    # Settings shows the address rows and hides the this-PC rows.
+    s = mw.SettingsDialog(w, w.cfg)
+    s.show()
+    _pump(app, 0.2)
+    assert s.address.isVisible() and not s.cap.isVisible()
+    if out:
+        s.grab().save(f"{out}/settings.png")
+    s.where.setCurrentIndex(0)
+    _pump(app, 0.2)
+    assert not s.address.isVisible() and s.cap.isVisible() and s.share.isVisible()
+    s.where.setCurrentIndex(1)
+
+    # Connected to the other PC: the top line says where the model is.
+    w.server = w._make_server()
+    w._on_server_ready(8.9)
+    _pump(app, 0.2)
+    assert w.run_btn.isEnabled()
+    assert "Model on 10.0.0.20" in w.gpu.text() and "8.9 GB" in w.gpu.text()
+    assert "Connected to 10.0.0.20" in w.status.text()
+    if out:
+        w.grab().save(f"{out}/main.png")
+    w.close()
+
+
+def test_window_never_grows_by_itself(monkeypatch):
+    """Long step text, long status lines and big pictures used to push the window wider."""
+    import io
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    w = mw.MainWindow()
+    w.resize(1100, 700)
+    w.show()
+    _pump(app, 0.3)
+    size = (w.width(), w.height())
+    w.set_state("working", "Working " + "on a very long status line " * 40)
+    buf = io.BytesIO()
+    Image.new("RGB", (2880, 1800), (10, 10, 10)).save(buf, "JPEG")
+    for n in range(1, 12):
+        w._on_step(Step(n, "x" * 400, "Note: " + "https://mikesmoddingworkshop.com/" * 6, {}, None))
+        w._on_frame(buf.getvalue())
+        _pump(app, 0.05)
+    _pump(app, 0.3)
+    assert (w.width(), w.height()) == size
+    w.close()
+
+
+def test_clickable_pane_and_hand_over(monkeypatch):
+    """Clicking the page while the agent drives takes over; the bar and button follow."""
+    import io
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    w = mw.MainWindow()
+    w.resize(1200, 760)
+    w.show()
+
+    class Session:
+        def __init__(self):
+            self.log = []
+        def mouse(self, *a):
+            self.log.append(("mouse",) + a)
+        def take_control(self, why=""):
+            self.log.append(("take",))
+        def hand_back(self):
+            self.log.append(("back",))
+        def go_to(self, a):
+            self.log.append(("go", a))
+        def key(self, ev):
+            self.log.append(("key", ev[0]["key"]))
+        def type_text(self, t):
+            self.log.append(("text", t))
+    s = Session()
+    w.browser = s
+    w.shot.session = s
+    buf = io.BytesIO()
+    Image.new("RGB", (1440, 900), (240, 240, 240)).save(buf, "JPEG")
+    w._on_frame(buf.getvalue())
+    w._show_driver("agent", "")
+    _pump(app, 0.3)
+    assert w.control_btn.isVisible() and w.control_btn.text() == "Take control"
+    assert "agent is driving" in w.driver_bar.text()
+
+    # Click the middle of the page: you take over and the click reaches the page.
+    r = w.shot._img_rect
+    mid = QPointF(r.x() + r.width() / 2, r.y() + r.height() / 2)
+    ev = QMouseEvent(QMouseEvent.MouseButtonPress, mid, mid, mid, mw.Qt.LeftButton, mw.Qt.LeftButton, mw.Qt.NoModifier)
+    w.shot.mousePressEvent(ev)
+    assert ("take",) in s.log
+    m = next(x for x in s.log if x[0] == "mouse")
+    assert m[1] == "press" and abs(m[2] - 0.5) < 0.01 and abs(m[3] - 0.5) < 0.01
+
+    w._show_driver("you", "This page wants you to prove you're a person")
+    _pump(app, 0.2)
+    assert w.control_btn.text() == "Hand back" and "Your turn" in w.driver_bar.text()
+    out = os.environ.get("LBA_SHOT_DIR")
+    if out:
+        w.grab().save(f"{out}/turn.png")
+    w._control_clicked()
+    assert s.log[-1] == ("back",)
+
+    w.address.setText("bom.gov.au")
+    w._go_address()
+    assert s.log[-1] == ("go", "bom.gov.au")
+    w._show_driver("idle", "")
+    assert not w.control_btn.isVisible()
+    w.browser = None
+    w.close()
