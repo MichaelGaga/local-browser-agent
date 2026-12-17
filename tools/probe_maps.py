@@ -41,7 +41,7 @@ async def main():
             print("<<< PROBE excerpt end")
         else:
             print("PROBE start of text >>>")
-            print(md[:3000])
+            print(md[:9000])
             print("<<< PROBE end")
         await page.mouse.move(200, 500)
         for i in range(3):
@@ -49,6 +49,9 @@ async def main():
             await page.wait_for_timeout(2500)
         md2 = await tu.get_page_markdown(page)
         report("after 3 scrolls of the list", md2)
+        print("PROBE full after scroll >>>")
+        print(md2[:24000])
+        print("<<< PROBE end2")
         await page.screenshot(path="probe_maps.png")
         await b.close()
 
