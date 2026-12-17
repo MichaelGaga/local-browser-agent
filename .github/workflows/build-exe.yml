@@ -30,6 +30,13 @@ jobs:
       - name: Self-test the built app
         run: '& "dist\Local Browser Agent\Local Browser Agent.exe" --selftest'
 
+      - name: Check Chrome shows in the pane (information only)
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python tools/check_live_view.py
+
       - name: Upload the ready-to-run app
         uses: actions/upload-artifact@v4
         with:

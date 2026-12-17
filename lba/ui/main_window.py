@@ -1,5 +1,6 @@
 """The app window: type a job, press Run, watch each step, get the answer."""
 
+import logging
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -16,17 +17,19 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ..about import APP_NAME, VERSION
-from ..browser import BrowserSession
+from ..browser import VIEW_H, VIEW_W, BrowserSession
 from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
 from ..paths import log_path, resource, runs_dir
 from ..runner import JobRunner, Step
-from .. import remote
+from .. import remote, winthumb
 from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
 from . import keys, theme
 from .answer_window import FINAL_NAME, AnswerWindow
 from .guide import Guide, GuideStep
+
+log = logging.getLogger(__name__)
 
 # Who drives the browser: (colour, words in the bar above it)
 DRIVER = {"idle": (theme.MUTED, "Your browser. Sign in to sites here once and the agent can use them."),
@@ -57,6 +60,9 @@ class Bridge(QObject):
     job_failed = Signal(str, object)
 
 
+STRIP = 36                    # room above Chrome for the "who's driving" tag
+
+
 class LiveView(QWidget):
     """The browser, painted to fit whatever room the window gives it, and clickable.
     Your mouse and keys go to the page. It never asks for more room, so the window
@@ -70,14 +76,70 @@ class LiveView(QWidget):
         self.driver = "idle"
         self.session: Optional[BrowserSession] = None
         self.on_touch = lambda: None  # called when you click or type in the page
+        self.covered = lambda: False  # True while a guide bubble sits over the pane
         self._img_rect = QRect()
         self._last_move = 0.0
+        self.thumb: Optional[winthumb.Thumbnail] = None    # Chrome itself, drawn by Windows
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setInterval(400)
+        self._thumb_timer.timeout.connect(self._refresh_thumb)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.setMinimumSize(320, 200)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
 
+    # ---- Chrome itself in the pane (Windows) ----
+
+    def attach_thumb(self, thumb: "winthumb.Thumbnail") -> None:
+        self.detach_thumb()
+        self.thumb = thumb
+        self._thumb_timer.start()
+        self.update()
+
+    def detach_thumb(self) -> None:
+        if self.thumb:
+            self.thumb.close()
+        self.thumb = None
+        self._thumb_timer.stop()
+        self.update()
+
+    @property
+    def direct(self) -> bool:
+        """True while the pane shows Chrome itself rather than a picture."""
+        return bool(self.thumb and self.thumb.ok and self.live and self.thumb.size[0]
+                    and not self.covered())
+
+    def _refresh_thumb(self):
+        if self.thumb:
+            self.thumb.refresh_source()
+            self.update()      # also catches a guide bubble opening or closing over the pane
+
+    def moveEvent(self, e):
+        self.update()          # the pane moved inside the window: move Chrome with it
+        super().moveEvent(e)
+
+    def hideEvent(self, e):
+        if self.thumb:
+            self.thumb.hide()
+        super().hideEvent(e)
+
+    def _paint_direct(self, p: QPainter, r: QRect) -> None:
+        """Windows draws Chrome on top of this spot, so the tag goes in a strip above it."""
+        self._paint_tag(p, 12, (STRIP - 24) // 2)
+        sw, sh = self.thumb.size
+        x, y, w, h = winthumb.fit(sw, sh, r.width(), r.height() - STRIP)
+        y += STRIP
+        self._img_rect = QRect(x, y, w, h)
+        at = self.mapTo(self.window(), QPoint(x, y))
+        dpr = self.devicePixelRatioF()
+        self.thumb.show(round(at.x() * dpr), round(at.y() * dpr), round(w * dpr), round(h * dpr))
+
     def show_bytes(self, data: bytes, live: bool) -> None:
+        if live and self.thumb and self.thumb.ok and self.thumb.size[0]:
+            if not self.live:
+                self.live = True
+                self.update()
+            return             # Windows is already drawing Chrome itself here
         img = QImage.fromData(data)
         if not img.isNull():
             self.image, self.live = img, live
@@ -102,6 +164,11 @@ class LiveView(QWidget):
         frame.addRoundedRect(r.adjusted(0, 0, -1, -1), 12, 12)
         p.setClipPath(frame)
         p.fillRect(r, QColor("#0E1117"))
+        if self.direct:
+            self._paint_direct(p, r)
+            return
+        if self.thumb:
+            self.thumb.hide()
         if self.image is None:
             self._img_rect = QRect()
             p.setPen(QColor(theme.MUTED))
@@ -112,17 +179,22 @@ class LiveView(QWidget):
         x, y = (r.width() - img.width()) // 2, (r.height() - img.height()) // 2
         self._img_rect = QRect(x, y, img.width(), img.height())
         p.drawImage(x, y, img)
+        self._paint_tag(p, x + 12, y + 12)
+
+    def _tag(self):
         if not self.live:
-            tag, color = "STEP PICTURE", QColor(theme.FAINT)
-        elif self.driver == "agent":
-            tag, color = "AGENT DRIVING", QColor(theme.ACCENT)
-        elif self.driver == "you":
-            tag, color = "YOU'RE DRIVING", QColor("#10B981")
-        else:
-            tag, color = "YOUR BROWSER", QColor("#3A4152")
+            return "STEP PICTURE", QColor(theme.FAINT)
+        if self.driver == "agent":
+            return "AGENT DRIVING", QColor(theme.ACCENT)
+        if self.driver == "you":
+            return "YOU'RE DRIVING", QColor("#10B981")
+        return "YOUR BROWSER", QColor("#3A4152")
+
+    def _paint_tag(self, p: QPainter, x: int, y: int) -> None:
+        tag, color = self._tag()
         p.setFont(theme.font(10, QFont.Bold))
         w = p.fontMetrics().horizontalAdvance(tag) + 30
-        pill = QRect(x + 12, y + 12, w, 24)
+        pill = QRect(x, y, w, 24)
         p.setPen(Qt.NoPen)
         color.setAlpha(235)
         p.setBrush(color)
@@ -172,7 +244,7 @@ class LiveView(QWidget):
 
     def mouseMoveEvent(self, e):
         now = time.monotonic()
-        if e.buttons() == Qt.NoButton and now - self._last_move < 0.05:
+        if e.buttons() == Qt.NoButton and now - self._last_move < 0.016:
             return
         self._last_move = now
         self._mouse("move", e)
@@ -370,6 +442,8 @@ class SettingsDialog(QDialog):
         self.cap.setValue(cfg.vram_cap_gb)
         self.browser_window = QCheckBox("Also show the browser in its own window, as well as in the app")
         self.browser_window.setChecked(cfg.browser_window)
+        self.direct_view = QCheckBox("Show Chrome itself in the pane (no lag; untick to use a live picture)")
+        self.direct_view.setChecked(cfg.direct_view)
         self.start_page = QLineEdit(cfg.start_page)
         form.addRow("Model runs on", self.where)
         form.addRow("Address of that PC", self.address)
@@ -378,6 +452,7 @@ class SettingsDialog(QDialog):
         form.addRow("Keep the model under", self.cap)
         form.addRow("", self.share)
         form.addRow("", self.browser_window)
+        form.addRow("", self.direct_view)
         form.addRow("Start page", self.start_page)
         btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         btns.button(QDialogButtonBox.Save).setObjectName("primary")
@@ -404,6 +479,7 @@ class SettingsDialog(QDialog):
         """Saves; returns True if the model needs restarting. (self.browser_changed says
         whether the browser needs reopening.)"""
         self.browser_changed = (self.browser_window.isChecked() != self.cfg.browser_window
+                                or self.direct_view.isChecked() != self.cfg.direct_view
                                 or (self.start_page.text().strip() or "https://www.bing.com/") != self.cfg.start_page)
         new_model = self.model.currentData()
         new_where = self.where.currentData()
@@ -418,6 +494,7 @@ class SettingsDialog(QDialog):
         self.cfg.model = new_model
         self.cfg.vram_cap_gb = self.cap.value()
         self.cfg.browser_window = self.browser_window.isChecked()
+        self.cfg.direct_view = self.direct_view.isChecked()
         self.cfg.start_page = self.start_page.text().strip() or "https://www.bing.com/"
         self.cfg.save()
         return restart
@@ -580,6 +657,7 @@ class MainWindow(QMainWindow):
         drv.addWidget(self.control_btn)
         pl.addLayout(drv)
         self.shot = LiveView()
+        self.shot.covered = self._guide_over_pane
         self.shot.on_touch = self._touched
         pl.addWidget(self.shot, 1)
         self.browser: Optional[BrowserSession] = None
@@ -768,9 +846,40 @@ class MainWindow(QMainWindow):
                                       on_failed=b.browser_failed.emit)
         self.shot.session = self.browser
         self.browser.start()
+        self._thumb_tries = 0
+        if winthumb.IS_WINDOWS and self.cfg.direct_view and not self.cfg.browser_window:
+            QTimer.singleShot(1500, self._try_direct_view)
+
+    def _guide_over_pane(self) -> bool:
+        """Windows draws Chrome above everything in its spot, so step aside for the guide."""
+        guide = getattr(self, "guide", None)
+        if guide is None:
+            return False
+        pane = QRect(self.shot.mapTo(self, QPoint(0, 0)), self.shot.size())
+        return any(w.isVisible() and pane.intersects(w.geometry()) for w in (guide.bubble, guide.ring))
+
+    def _try_direct_view(self):
+        """Find the app's Chrome window and draw it straight into the pane. If it can't
+        be found, the pane keeps showing the live picture."""
+        if self.browser is None or self.shot.thumb:
+            return
+        hwnd = winthumb.find_chrome_window() if self.browser.is_open else None
+        if hwnd:
+            thumb = winthumb.Thumbnail(int(self.winId()), hwnd)
+            if thumb.ok and winthumb.right_shape(*thumb.size, VIEW_W, VIEW_H):
+                self.shot.attach_thumb(thumb)
+                log.info("Pane shows Chrome itself (%sx%s)", *thumb.size)
+                return
+            log.info("Chrome found but its page is %sx%s, so the pane keeps the live picture",
+                     *thumb.size)
+            thumb.close()
+        self._thumb_tries += 1
+        if self._thumb_tries < 30:
+            QTimer.singleShot(1000, self._try_direct_view)
 
     def close_browser(self):
         if self.browser is not None:
+            self.shot.detach_thumb()
             self.browser.close()
             self.browser = None
             self.shot.session = None

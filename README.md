@@ -28,6 +28,19 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Chrome itself in the left pane (0.4.3)
+
+On Windows the left pane now shows Chrome's own window, drawn there by Windows
+itself (the same trick Alt+Tab uses). It updates the moment Chrome does, so taking
+control feels like using normal Chrome. Your clicks and keys still go to the page the
+same way as before, and the agent still sees the same 1440x900 page.
+
+- The tag above the page says who is driving.
+- If Windows won't draw it, or Chrome's window gets squeezed by a small screen, the
+  pane quietly goes back to the live picture from 0.4.
+- To use the live picture anyway, untick "Show Chrome itself in the pane" in Settings.
+- The log file says which one the pane is using.
+
 ## The answer window (0.4.2)
 
 When a job ends, the answer opens in its own window. The text is on the left. On the

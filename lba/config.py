@@ -59,6 +59,7 @@ class Config:
     port: int = 5077
     start_page: str = "https://www.bing.com/"
     browser_window: bool = False     # the browser shows inside the app; True also shows its real window
+    direct_view: bool = True         # Windows: draw Chrome itself in the pane (no lag), not a live picture
     max_steps: int = 40
     guide_done: list = field(default_factory=list)
 
