@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -33,3 +36,15 @@ jobs:
           name: Local-Browser-Agent-Windows
           path: dist/Local Browser Agent/
           retention-days: 30
+
+      - name: Zip the app for the download page
+        run: Compress-Archive -Path "dist\Local Browser Agent" -DestinationPath Local-Browser-Agent-Windows.zip
+
+      - name: Put the zip on the Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Select-String -Path lba\about.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          $date = Get-Date -Format "dd-MMM-yyyy"
+          gh release delete latest --yes --cleanup-tag 2>$null
+          gh release create latest Local-Browser-Agent-Windows.zip --title "Local Browser Agent $ver - built $date" --notes "Unzip, then run Local Browser Agent.exe."
