@@ -26,7 +26,12 @@ VIEW_W, VIEW_H = 1440, 900
 KEEP_DRAWING = ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
                 "--disable-background-timer-throttling",
                 "--disable-features=CalculateNativeWinOcclusion"]
-OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={VIEW_W},{VIEW_H + 140}"]
+# Out of sight, and drawn at 1 screen pixel per page pixel whatever the screen's scaling,
+# so the whole 1440x900 page fits on more screens when the pane shows Chrome itself.
+# The window is a little bigger than the page, for Chrome's own bars; the page sits in
+# its top-left corner. 1090 tall still fits a 1080-high screen (Windows allows +20).
+OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={VIEW_W + 20},{VIEW_H + 190}",
+                "--force-device-scale-factor=1"]
 
 
 def make_env(cfg: Config):

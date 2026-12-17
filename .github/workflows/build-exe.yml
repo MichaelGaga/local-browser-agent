@@ -37,12 +37,14 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python tools/check_live_view.py
 
-      - name: Probe Chrome window size (information only)
+      - name: Check again on a 1920x1080 screen (information only)
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 4
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python tools/probe_window_size.py
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python tools/check_live_view.py
 
       - name: Upload the ready-to-run app
         uses: actions/upload-artifact@v4

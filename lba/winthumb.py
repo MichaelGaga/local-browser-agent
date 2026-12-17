@@ -46,6 +46,7 @@ if IS_WINDOWS:
     user32.GetWindowRect.argtypes = [HWND, ctypes.POINTER(RECT)]
     user32.ClientToScreen.argtypes = [HWND, ctypes.POINTER(POINT)]
     user32.GetClientRect.argtypes = [HWND, ctypes.POINTER(RECT)]
+    user32.GetDpiForWindow.argtypes = [HWND]
     user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(wintypes.DWORD)]
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p,
@@ -67,10 +68,11 @@ def fit(src_w: int, src_h: int, box_w: int, box_h: int) -> tuple[int, int, int, 
     return (box_w - w) // 2, (box_h - h) // 2, w, h
 
 
-def right_shape(w: int, h: int, want_w: int, want_h: int) -> bool:
-    """True if Chrome's page area has the browser's shape. If Windows squeezed Chrome's
-    window, the page would be cut off and clicks would land in the wrong place."""
-    return w > 0 and h > 0 and abs(w / h - want_w / want_h) < 0.02 * want_w / want_h
+def whole_page(w: int, h: int, want_w: int, want_h: int) -> bool:
+    """True if Chrome's window holds the whole want_w x want_h page. On a screen too
+    small for it, Windows shrinks Chrome's window and cuts the page off, so the pane
+    must keep the live picture instead."""
+    return abs(w - want_w) <= 2 and abs(h - want_h) <= 2
 
 
 def _class(hwnd) -> str:
@@ -119,9 +121,10 @@ def find_chrome_window() -> Optional[int]:
     return max(found)[1] if found else None
 
 
-def page_area(chrome_hwnd) -> Optional[tuple[int, int, int, int]]:
-    """Where the web page sits in Chrome's window (left, top, right, bottom), measured
-    from the window's inner corner. Chrome draws each page in its own child window."""
+def page_area(chrome_hwnd, page: tuple[int, int]) -> Optional[tuple[int, int, int, int]]:
+    """Where the page_w x page_h web page sits in Chrome's window (left, top, right,
+    bottom), measured from the window's inner corner. Chrome draws pages in a child
+    window; the page fills its top-left corner. Only what's inside the window counts."""
     best = []
 
     def each(hwnd, _):
@@ -140,19 +143,20 @@ def page_area(chrome_hwnd) -> Optional[tuple[int, int, int, int]]:
     user32.GetClientRect(chrome_hwnd, ctypes.byref(inner))
     # Only the part inside Chrome's window really gets drawn. If Windows made the
     # window smaller than the page (small screen), the shape check then says no.
-    return (max(l - origin.x, 0), max(t - origin.y, 0),
-            min(r - origin.x, inner.right), min(b - origin.y, inner.bottom))
+    left, top = max(l - origin.x, 0), max(t - origin.y, 0)
+    return (left, top, min(left + page[0], r - origin.x, inner.right),
+            min(top + page[1], b - origin.y, inner.bottom))
 
 
 class Thumbnail:
     """A live copy of Chrome's page drawn into one of our windows."""
 
-    def __init__(self, dest_hwnd: int, chrome_hwnd: int):
-        self.dest, self.chrome = dest_hwnd, chrome_hwnd
+    def __init__(self, dest_hwnd: int, chrome_hwnd: int, page: tuple[int, int]):
+        self.dest, self.chrome, self.page = dest_hwnd, chrome_hwnd, page
         self.handle = ctypes.c_void_p()
         self.ok = IS_WINDOWS and dwmapi.DwmRegisterThumbnail(
             dest_hwnd, chrome_hwnd, ctypes.byref(self.handle)) == 0
-        self.source = page_area(chrome_hwnd) if self.ok else None
+        self.source = page_area(chrome_hwnd, page) if self.ok else None
         self._last = None
 
     @property
@@ -170,7 +174,7 @@ class Thumbnail:
         if not user32.IsWindow(self.chrome):
             self.close()
             return False
-        area = page_area(self.chrome)
+        area = page_area(self.chrome, self.page)
         if area and area != self.source:
             self.source = area
             self._last = None

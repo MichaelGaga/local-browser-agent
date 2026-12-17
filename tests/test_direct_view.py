@@ -46,9 +46,9 @@ def _app():
 def test_fit_and_shape():
     assert winthumb.fit(1440, 900, 720, 900) == (0, 225, 720, 450)
     assert winthumb.fit(1440, 900, 0, 10) == (0, 0, 0, 0)
-    assert winthumb.right_shape(1440, 900, 1440, 900)
-    assert winthumb.right_shape(2160, 1350, 1440, 900)          # 150% screen scaling
-    assert not winthumb.right_shape(1440, 700, 1440, 900)       # Windows squeezed Chrome
+    assert winthumb.whole_page(1440, 900, 1440, 900)
+    assert not winthumb.whole_page(1440, 700, 1440, 900)        # Windows squeezed Chrome
+    assert not winthumb.whole_page(1044, 645, 1440, 900)        # cut off, though the shape is close
     assert winthumb.find_chrome_window() is None or os.name == "nt"
 
 

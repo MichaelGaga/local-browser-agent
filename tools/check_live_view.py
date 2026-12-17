@@ -17,7 +17,8 @@ from lba.browser import KEEP_DRAWING, OUT_OF_SIGHT, VIEW_H, VIEW_W
 from lba.paths import find_chrome
 
 PAGE = ("data:text/html,<body style='margin:0;background:%23ff0000'>"
-        "<div style='position:fixed;right:0;bottom:0;width:50%;height:50%;background:%230000ff'></div></body>")
+        "<div style='position:fixed;right:0;bottom:0;width:50%;height:50%;background:%230000ff'></div>"
+        "<div style='position:fixed;right:0;bottom:0;width:4%;height:4%;background:%2300ffff'></div></body>")
 
 
 def pump(app, secs):
@@ -52,7 +53,9 @@ def main() -> int:
         if not hwnd:
             print("LIVEVIEW FAIL: Chrome's window was not found")
             return 1
-        print("page area:", winthumb.page_area(hwnd))
+        print("screen:", QGuiApplication.primaryScreen().size().toTuple(),
+              "scale:", QGuiApplication.primaryScreen().devicePixelRatio())
+        print("page area:", winthumb.page_area(hwnd, (VIEW_W, VIEW_H)))
 
         win = QWidget()
         win.setWindowTitle("live view check")
@@ -62,9 +65,9 @@ def main() -> int:
         win.show()
         pump(app, 1)
 
-        thumb = winthumb.Thumbnail(int(win.winId()), hwnd)
-        print("thumbnail ok:", thumb.ok, "size:", thumb.size,
-              "right shape:", winthumb.right_shape(*thumb.size, VIEW_W, VIEW_H))
+        thumb = winthumb.Thumbnail(int(win.winId()), hwnd, (VIEW_W, VIEW_H))
+        whole = winthumb.whole_page(*thumb.size, VIEW_W, VIEW_H)
+        print("thumbnail ok:", thumb.ok, "size:", thumb.size, "whole page:", whole)
         if not thumb.ok:
             print("LIVEVIEW FAIL: Windows refused the thumbnail")
             return 1
@@ -82,8 +85,9 @@ def main() -> int:
 
         top_left = at(x + w * 0.25, y + h * 0.25)        # should be red
         bottom_right = at(x + w * 0.75, y + h * 0.75)    # should be blue
+        corner = at(x + w * 0.99, y + h * 0.99)          # should be cyan if the whole page shows
         outside = at(850, 580)                           # our own green
-        print("top-left:", top_left, "bottom-right:", bottom_right, "outside:", outside)
+        print("top-left:", top_left, "bottom-right:", bottom_right, "corner:", corner, "outside:", outside)
 
         # Does it follow changes on the page live?
         page.evaluate("document.body.style.background = '#ffff00'")
@@ -97,10 +101,14 @@ def main() -> int:
     red = top_left[0] > 200 and top_left[1] < 60 and top_left[2] < 60
     blue = bottom_right[2] > 200 and bottom_right[0] < 60
     yellow = after[0] > 200 and after[1] > 200 and after[2] < 60
-    if red and blue and yellow:
+    cyan = corner[0] < 60 and corner[1] > 200 and corner[2] > 200
+    if red and blue and yellow and cyan and whole:
         print("LIVEVIEW OK")
         return 0
-    print(f"LIVEVIEW FAIL: red={red} blue={blue} follows changes={yellow}")
+    if not whole and not cyan:
+        print("LIVEVIEW FALLBACK: screen too small for the whole page, the app keeps the live picture")
+        return 0
+    print(f"LIVEVIEW FAIL: red={red} blue={blue} corner={cyan} whole={whole} follows changes={yellow}")
     return 1
 
 

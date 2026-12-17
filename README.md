@@ -36,7 +36,8 @@ control feels like using normal Chrome. Your clicks and keys still go to the pag
 same way as before, and the agent still sees the same 1440x900 page.
 
 - The tag above the page says who is driving.
-- If Windows won't draw it, or Chrome's window gets squeezed by a small screen, the
+- It needs a screen of about 1920x1080 or more (Chrome holds the whole 1440x900 page
+  in its hidden window). If the screen is smaller, or Windows won't draw it, the
   pane quietly goes back to the live picture from 0.4.
 - To use the live picture anyway, untick "Show Chrome itself in the pane" in Settings.
 - The log file says which one the pane is using.

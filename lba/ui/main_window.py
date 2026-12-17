@@ -865,14 +865,19 @@ class MainWindow(QMainWindow):
             return
         hwnd = winthumb.find_chrome_window() if self.browser.is_open else None
         if hwnd:
-            thumb = winthumb.Thumbnail(int(self.winId()), hwnd)
-            if thumb.ok and winthumb.right_shape(*thumb.size, VIEW_W, VIEW_H):
+            thumb = winthumb.Thumbnail(int(self.winId()), hwnd, (VIEW_W, VIEW_H))
+            if not thumb.ok:
+                log.info("Windows won't draw Chrome in the pane, so it keeps the live picture")
+                return
+            if winthumb.whole_page(*thumb.size, VIEW_W, VIEW_H):
                 self.shot.attach_thumb(thumb)
                 log.info("Pane shows Chrome itself (%sx%s)", *thumb.size)
                 return
-            log.info("Chrome found but its page is %sx%s, so the pane keeps the live picture",
-                     *thumb.size)
             thumb.close()
+            if self._thumb_tries >= 5:      # Chrome has had time to settle: the screen is too small
+                log.info("This screen only fits %sx%s of the page in Chrome's window, so the pane "
+                         "keeps the live picture", *thumb.size)
+                return
         self._thumb_tries += 1
         if self._thumb_tries < 30:
             QTimer.singleShot(1000, self._try_direct_view)
