@@ -16,7 +16,7 @@ import time
 from concurrent.futures import Future
 from typing import Callable, Optional
 
-from . import pagetext
+from . import pagetext, recorder
 from .config import Config
 from .control import Control
 from .live import LiveFeed
@@ -111,6 +111,7 @@ class BrowserSession:
         self._last_url = ""
         self._mouse_buttons = 0
         self.zoom = float(getattr(cfg, "page_zoom", 1.0) or 1.0)
+        self.recorder = recorder.Recorder()
 
     # ---------- life ----------
 
@@ -278,10 +279,24 @@ class BrowserSession:
             url = "https://www.bing.com/search?q=" + quote_plus(url)
         elif "://" not in url:
             url = "https://" + url
+        self._call(self.recorder.note, "open", url)
         self._page_call(lambda p: p.goto(url, wait_until="commit"))
 
     def back(self) -> None:
+        self._call(self.recorder.note, "back")
         self._page_call(lambda p: p.go_back(wait_until="commit"))
+
+    # ---------- teach by showing ----------
+
+    def start_recording(self, on_event=lambda act: None) -> Future:
+        """From now on, what you do in the page is written down as steps."""
+        self.recorder.on_event = on_event
+        return self.submit(self.recorder.start(self.env))
+
+    def stop_recording(self) -> Future:
+        async def go():
+            return self.recorder.stop()
+        return self.submit(go())
 
     def forward(self) -> None:
         self._page_call(lambda p: p.go_forward(wait_until="commit"))

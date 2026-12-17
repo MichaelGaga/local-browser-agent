@@ -21,7 +21,8 @@ from ..browser import VIEW_H, VIEW_W, ZOOMS, BrowserSession
 from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
 from ..paths import log_path, resource, runs_dir
 from ..runner import JobRunner, Step
-from .. import batch, quick_jobs, remote, winthumb
+from .. import batch, quick_jobs, recorder, remote, winthumb
+from ..replayer import Replay
 from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
@@ -70,6 +71,8 @@ class Bridge(QObject):
     question = Signal(str)
     job_done = Signal(str, object)
     job_failed = Signal(str, object)
+    recorded = Signal(object)          # one step written down while you record
+    recording_done = Signal(object)    # the list of steps, when you press Stop recording
 
 
 STRIP = 36                    # room above Chrome for the "who's driving" tag
@@ -479,6 +482,118 @@ class BatchDialog(QDialog):
         return batch.Batch(self.trade.currentText().strip(), self.suburbs(), self.count.currentText())
 
 
+class RecordingDialog(QDialog):
+    """After recording: name it, tap typed words to make fill-ins, and save."""
+
+    def __init__(self, parent, acts: list):
+        super().__init__(parent)
+        self.rec = recorder.Recording("Maps leads" if recorder.is_maps(acts) else "My recording", acts)
+        self.setWindowTitle("Save your recording")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        head = QLabel(f"I wrote down {len(acts)} steps")
+        head.setStyleSheet("font-size:16px;font-weight:600")
+        lay.addWidget(head)
+        self.steps = QListWidget()
+        self.steps.setFixedHeight(150)
+        lay.addWidget(self.steps)
+        lay.addWidget(QLabel("Tap a word you typed to make it a fill-in, so each run can use a different one:"))
+        self.chip_row = QHBoxLayout()
+        self.chip_row.setSpacing(6)
+        self.chips = {}
+        phrases = recorder.typed_phrases(acts)
+        for phrase in phrases:
+            chip = QPushButton(phrase)
+            chip.setCheckable(True)
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.setStyleSheet(f"QPushButton {{ border-radius:13px; padding:3px 12px; }}"
+                               f"QPushButton:checked {{ background:{theme.ACCENT}; color:white;"
+                               f" border-color:{theme.ACCENT}; }}")
+            chip.toggled.connect(lambda on, p=phrase: self._tap(p, on))
+            self.chip_row.addWidget(chip)
+            self.chips[phrase] = chip
+        if not phrases:
+            none = QLabel("You didn't type anything, so there's nothing to swap. It will replay as is.")
+            none.setStyleSheet(f"color:{theme.MUTED}")
+            self.chip_row.addWidget(none)
+        self.chip_row.addStretch()
+        lay.addLayout(self.chip_row)
+        self.blank_note = QLabel()
+        self.blank_note.setStyleSheet(f"color:{theme.MUTED}")
+        self.blank_note.setWordWrap(True)
+        lay.addWidget(self.blank_note)
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.name = QLineEdit(self.rec.title)
+        self.name.textChanged.connect(self._check)
+        self.question = QLineEdit(recorder.MAPS_QUESTION if recorder.is_maps(acts) else "")
+        self.question.setPlaceholderText("Optional: a question to ask of the last page")
+        self.question.setToolTip("After the steps, the model reads the last page once and answers this.\n"
+                                 "Leave it empty and the replay just does the steps.")
+        form.addRow("Name", self.name)
+        form.addRow("Then ask", self.question)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        drop = QPushButton("Throw away")
+        self.save_btn = QPushButton("Save recording")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.setDefault(True)
+        drop.clicked.connect(self.reject)
+        self.save_btn.clicked.connect(self.accept)
+        row.addStretch()
+        row.addWidget(drop)
+        row.addWidget(self.save_btn)
+        lay.addLayout(row)
+        self.setMinimumWidth(520)
+        self._show()
+        # A known trade or suburb is almost always what he'll want to swap: tap it for him.
+        for phrase, chip in self.chips.items():
+            if recorder.guess_blank(phrase, set())[0] in ("business", "area"):
+                chip.setChecked(True)
+
+    def _tap(self, phrase: str, on: bool):
+        if on:
+            taken = {b.name for b in self.rec.blanks}
+            name, question, choices = recorder.guess_blank(phrase, taken)
+            if not self.rec.make_blank(phrase, name, question, choices):
+                self.chips[phrase].blockSignals(True)
+                self.chips[phrase].setChecked(False)
+                self.chips[phrase].blockSignals(False)
+        else:
+            b = next((x for x in self.rec.blanks if x.default == phrase), None)
+            if b:
+                self.rec.drop_blank(b.name)
+        self._show()
+
+    def _show(self):
+        self.steps.clear()
+        for i, a in enumerate(self.rec.acts, 1):
+            self.steps.addItem(f"{i}. {a.words(self.rec.defaults())}")
+        if self.rec.blanks:
+            self.blank_note.setText("Each run will ask for: " + ", ".join(
+                f"{b.question.rstrip('?')} (was “{b.default}”)" for b in self.rec.blanks))
+        else:
+            self.blank_note.setText("")
+        self._check()
+
+    def _check(self, *_):
+        self.save_btn.setEnabled(bool(self.name.text().strip()) and bool(self.rec.acts))
+
+    def result_recording(self) -> recorder.Recording:
+        self.rec.title = self.name.text().strip()
+        self.rec.question = self.question.text().strip()
+        return self.rec
+
+
+def recording_job(rec: recorder.Recording) -> quick_jobs.QuickJob:
+    """A recording's fill-ins, as a quick job, so the usual fill-in pop-up can ask for them."""
+    blanks = tuple(quick_jobs.Blank(b.name, b.question, b.default, "several? split them with commas",
+                                    tuple(b.choices)) for b in rec.blanks)
+    return quick_jobs.QuickJob(rec.title, "", f"Replays your recording, {len(rec.acts)} steps, "
+                               "without the model. Put several, split by commas, to run it for each.", blanks)
+
+
 def check_address(address: str) -> tuple[bool, str]:
     """Quick look at the other PC: is it there, what is it running, does it have Fara."""
     QGuiApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
@@ -836,6 +951,14 @@ class MainWindow(QMainWindow):
         self.zoom_in_btn.clicked.connect(lambda: self.zoom_step(1))
         self.zoom_btn.clicked.connect(lambda: self.zoom_step(0))
         self._show_zoom()
+        nav.addSpacing(6)
+        self.record_btn = QPushButton("\u25CF  Record")
+        self.record_btn.setToolTip("Teach by showing: do a job yourself in the browser and I'll write down\n"
+                                   "each click, typing and scroll, so it can be replayed without the model")
+        self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
+        self.record_btn.setEnabled(False)
+        nav.addWidget(self.record_btn)
+        self.recording = False
         pl.addLayout(nav)
         drv = QHBoxLayout()
         drv.setSpacing(10)
@@ -934,6 +1057,9 @@ class MainWindow(QMainWindow):
         b.job_failed.connect(self._on_job_failed)
         self.run_btn.clicked.connect(self.run_job)
         self.stop_btn.clicked.connect(self.stop_job)
+        self.record_btn.clicked.connect(self.toggle_recording)
+        b.recorded.connect(self._on_recorded)
+        b.recording_done.connect(self._on_recording_done)
 
     def _guide_steps(self):
         return [
@@ -975,7 +1101,10 @@ class MainWindow(QMainWindow):
         self.stop_btn.setEnabled(busy)
         self.job.setReadOnly(busy)
         for chip in self.quick_chips:
-            chip.setEnabled(not busy)
+            chip.setEnabled(not busy and not self.recording)
+        if self.recording:
+            self.run_btn.setEnabled(False)
+        self.record_btn.setEnabled(self.recording or (not busy and self.browser is not None))
 
     def _update_gpu(self, used: Optional[float] = None):
         self.gpu.show()
@@ -1045,6 +1174,7 @@ class MainWindow(QMainWindow):
                                       on_failed=b.browser_failed.emit)
         self.shot.session = self.browser
         self.browser.start()
+        self.record_btn.setEnabled(self.state != "working")
         self._thumb_tries = 0
         if winthumb.IS_WINDOWS and self.cfg.direct_view and not self.cfg.browser_window:
             QTimer.singleShot(1500, self._try_direct_view)
@@ -1106,12 +1236,17 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(1000, self._try_direct_view)
 
     def close_browser(self):
+        if self.recording:
+            self.recording = False
+            self.record_btn.setText("\u25CF  Record")
+            self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
         if self.browser is not None:
             self.shot.detach_thumb()
             self.browser.close()
             self.browser = None
             self.shot.session = None
             self.shot.show_message("The browser is closed")
+        self.record_btn.setEnabled(False)
 
     def _on_browser_failed(self, err: str):
         self.shot.show_message(err)
@@ -1195,6 +1330,15 @@ class MainWindow(QMainWindow):
             chip.customContextMenuRequested.connect(
                 lambda _pos, t=saved["text"], c=chip: self._saved_menu(c, t))
             self.quick_row.addWidget(chip)
+        for rec in recorder.load_all():
+            chip = self._chip("\u25B6 " + quick_jobs.short_title(rec.title, 22),
+                              f"Your recording: {len(rec.acts)} steps, replayed without the model."
+                              "\n\nRight-click to delete.")
+            chip.clicked.connect(lambda _=False, r=rec: self.use_recording(r))
+            chip.setContextMenuPolicy(Qt.CustomContextMenu)
+            chip.customContextMenuRequested.connect(
+                lambda _pos, r=rec, c=chip: self._recording_menu(c, r))
+            self.quick_row.addWidget(chip)
         self.quick_row.addStretch()
         self.save_job_btn = QPushButton("+ Save this job")
         self.save_job_btn.setObjectName("ghost")
@@ -1202,7 +1346,7 @@ class MainWindow(QMainWindow):
         self.save_job_btn.setToolTip("Keep the job in the box as a quick job, so next time it's one click")
         self.save_job_btn.clicked.connect(self.save_current_job)
         self.quick_row.addWidget(self.save_job_btn)
-        busy = getattr(self, "state", "") == "working"
+        busy = getattr(self, "state", "") == "working" or getattr(self, "recording", False)
         for chip in self.quick_chips:
             chip.setEnabled(not busy)
 
@@ -1296,6 +1440,108 @@ class MainWindow(QMainWindow):
         self.set_state("ready")
         QTimer.singleShot(1500, self._next_in_batch)
         return True
+
+    # ---------- teach by showing ----------
+
+    def toggle_recording(self):
+        if self.recording:
+            self.record_btn.setEnabled(False)
+            fut = self.browser.stop_recording()
+            fut.add_done_callback(lambda f: self.bridge.recording_done.emit(
+                f.result() if not f.cancelled() and f.exception() is None else []))
+            return
+        if self.browser is None or not self.browser.is_open or self.state == "working":
+            self.status.setText("Open the browser first, then press Record.")
+            return
+        self.recording = True
+        self.steps.clear()
+        self.step_count.setText("0")
+        self.record_btn.setText("\u25A0  Stop recording")
+        self.record_btn.setStyleSheet(f"QPushButton {{ background:{theme.RED}; color:white; font-weight:600;"
+                                      f" border-color:{theme.RED}; }}")
+        self.set_state(self.state)
+        self.browser.take_control("")
+        self.browser.start_recording(self.bridge.recorded.emit)
+        self.status.setText("Recording. Do the job yourself in the browser, then press Stop recording.")
+        self.shot.setFocus()
+
+    def _on_recorded(self, act):
+        words = act.words()
+        last = self.steps.item(self.steps.count() - 1) if self.steps.count() else None
+        if last is not None and last.data(Qt.UserRole + 50) is act:
+            last.setText(f"{self.steps.count()}. {words}")         # still typing / scrolling
+            last.setData(theme.ACTION, words)
+            return
+        n = self.steps.count() + 1
+        item = QListWidgetItem(f"{n}. {words}")
+        item.setData(Qt.UserRole + 50, act)
+        item.setData(theme.NUMBER, str(n))
+        item.setData(theme.ACTION, words)
+        item.setData(theme.THOUGHT, "Recorded")
+        self.steps.addItem(item)
+        self.steps.scrollToBottom()
+        self.step_count.setText(str(n))
+
+    def _on_recording_done(self, acts):
+        self.recording = False
+        self.record_btn.setText("\u25CF  Record")
+        self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
+        self.set_state(self.state)
+        if self.browser and self.who == "you":
+            self.browser.hand_back()
+        if not acts:
+            self.status.setText("Nothing was recorded.")
+            return
+        dlg = RecordingDialog(self, acts)
+        if dlg.exec() != QDialog.Accepted:
+            self.status.setText("Recording thrown away.")
+            return
+        rec = dlg.result_recording()
+        rec.save()
+        self._build_quick_jobs()
+        self.status.setText(f"Saved “{rec.title}”. Press its \u25B6 chip to replay it.")
+
+    def _recording_menu(self, chip: QPushButton, rec: recorder.Recording):
+        menu = QMenu(self)
+        gone = menu.addAction("Delete this recording")
+        if menu.exec(chip.mapToGlobal(chip.rect().bottomLeft())) is gone:
+            recorder.delete(rec.title)
+            self._build_quick_jobs()
+            self.status.setText("Deleted that recording.")
+
+    def use_recording(self, rec: recorder.Recording):
+        answers = {}
+        if rec.blanks:
+            dlg = FillDialog(self, recording_job(rec))
+            dlg.go.setText("Replay")
+            if dlg.exec() != QDialog.Accepted:
+                return
+            answers = dlg.answers()
+        self.replay(rec, recorder.runs_for(answers) if answers else [{}])
+
+    def replay(self, rec: recorder.Recording, runs: list):
+        if self.state != "ready" or self.browser is None or not self.browser.is_open:
+            self.status.setText("Replay once the agent and its browser are ready.")
+            return
+        self.steps.clear()
+        self.step_count.setText("0")
+        self.answer_text = ""
+        self.job_text = f"Replay: {rec.title}"
+        self._last_frame = None
+        self._step_pics = []
+        self.answer.setText("Replaying")
+        self.answer_took.setText("")
+        self._job_started = time.monotonic()
+        self.open_answer_btn.setEnabled(False)
+        self._hold_until = 0.0
+        self.jobs_started += 1
+        b = self.bridge
+        self.runner = Replay(self.cfg, self.server.endpoint_config(), self.browser, rec, runs,
+                             on_step=b.step.emit, on_done=b.job_done.emit, on_error=b.job_failed.emit,
+                             ask=self._ask_from_worker)
+        self.run_dir = self.runner.start()
+        self.set_state("working", f"Replaying {rec.title}")
+
 
     # ---------- jobs ----------
 
