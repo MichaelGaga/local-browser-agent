@@ -28,6 +28,20 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Quick jobs (0.4.5)
+
+Under the job box is a row of one-click jobs. Press one, fill in any blanks (most come filled in),
+and press Run it.
+
+- **Gold Coast leads:** businesses on Google Maps with no website, with their phone numbers. You pick
+  the trade; the area starts as Gold Coast and can be any suburb.
+- **Fight-week check:** cancelled bouts, late replacements and missed weight for a UFC card, from Tapology.
+- **Odds snapshot:** reads the current odds for one fight. It never signs in or bets.
+- **Fighter facts:** record, height, reach, stance and last 3 results from UFCStats.
+
+**+ Save this job** keeps whatever is in the job box as a starred quick job (up to 6).
+Right-click a starred one to delete it.
+
 ## Page zoom and time taken (0.4.4)
 
 - **Zoom:** the − 100% + buttons next to the address bar zoom the page, like Ctrl+ in

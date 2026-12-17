@@ -63,6 +63,7 @@ class Config:
     direct_view: bool = True         # Windows: draw Chrome itself in the pane (no lag), not a live picture
     max_steps: int = 40
     guide_done: list = field(default_factory=list)
+    saved_jobs: list = field(default_factory=list)   # [{"title": ..., "text": ...}] jobs he saved himself
 
     @property
     def model_choice(self) -> ModelChoice:

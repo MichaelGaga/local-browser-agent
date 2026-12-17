@@ -13,7 +13,7 @@ from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
 
 from ..about import APP_NAME, VERSION
@@ -21,7 +21,7 @@ from ..browser import VIEW_H, VIEW_W, ZOOMS, BrowserSession
 from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
 from ..paths import log_path, resource, runs_dir
 from ..runner import JobRunner, Step
-from .. import remote, winthumb
+from .. import quick_jobs, remote, winthumb
 from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
@@ -329,6 +329,56 @@ class AskDialog(QDialog):
         if self.exec() != QDialog.Accepted:
             return ""
         return self.reply.text().strip() or "Yes, go ahead."
+
+
+class FillDialog(QDialog):
+    """Asks for a quick job's blanks, with the starting answers already in."""
+
+    def __init__(self, parent, job: quick_jobs.QuickJob):
+        super().__init__(parent)
+        self.job = job
+        self.setWindowTitle(job.title)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        head = QLabel(job.title)
+        head.setStyleSheet("font-size:16px;font-weight:600")
+        tip = QLabel(job.tip)
+        tip.setWordWrap(True)
+        tip.setStyleSheet(f"color:{theme.MUTED}")
+        lay.addWidget(head)
+        lay.addWidget(tip)
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.boxes = {}
+        for b in job.blanks:
+            box = QLineEdit(b.default)
+            box.setPlaceholderText(b.hint)
+            box.textChanged.connect(self._check)
+            form.addRow(b.question, box)
+            self.boxes[b.name] = box
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        cancel = QPushButton("Cancel")
+        self.go = QPushButton("Run it")
+        self.go.setObjectName("primary")
+        self.go.setDefault(True)
+        cancel.clicked.connect(self.reject)
+        self.go.clicked.connect(self.accept)
+        row.addStretch()
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        lay.addLayout(row)
+        self._check()
+        self.resize(460, 0)
+        first_empty = next((x for x in self.boxes.values() if not x.text()), None)
+        (first_empty or next(iter(self.boxes.values()))).setFocus()
+
+    def answers(self) -> dict:
+        return {name: box.text() for name, box in self.boxes.items()}
+
+    def _check(self):
+        self.go.setEnabled(all(box.text().strip() for box in self.boxes.values()))
 
 
 def check_address(address: str) -> tuple[bool, str]:
@@ -645,6 +695,10 @@ class MainWindow(QMainWindow):
         job_row.addWidget(self.job, 1)
         job_row.addLayout(btns)
         jl.addLayout(job_row)
+        self.quick_row = QHBoxLayout()
+        self.quick_row.setSpacing(6)
+        jl.addLayout(self.quick_row)
+        self._build_quick_jobs()
         lay.addWidget(job_card)
 
         # Left: the browser. Right: the steps.
@@ -791,7 +845,7 @@ class MainWindow(QMainWindow):
                       lambda: self.pill, lambda: self.state in ("ready", "working")),
             GuideStep("type", "Type a job",
                       "Say what to do in plain words, with the site if you know it. "
-                      "One clear goal works best.",
+                      "One clear goal works best. Or press a quick job under the box.",
                       lambda: self.job, lambda: bool(self.job.toPlainText().strip()) or self.jobs_started > 0),
             GuideStep("run", "Press Run job",
                       "The agent starts working in the browser on the left, where you can watch it.",
@@ -821,6 +875,8 @@ class MainWindow(QMainWindow):
         self.run_btn.setEnabled(state == "ready")
         self.stop_btn.setEnabled(busy)
         self.job.setReadOnly(busy)
+        for chip in self.quick_chips:
+            chip.setEnabled(not busy)
 
     def _update_gpu(self, used: Optional[float] = None):
         self.gpu.show()
@@ -1012,6 +1068,86 @@ class MainWindow(QMainWindow):
                 self.start_server()
             return
         QMessageBox.warning(self, "The model didn't start", f"{err}\n\nThe log is at {log_path().parent}.")
+
+    # ---------- quick jobs ----------
+
+    def _build_quick_jobs(self):
+        """The row of one-click jobs under the job box: the built-in ones, then his saved ones."""
+        while self.quick_row.count():
+            item = self.quick_row.takeAt(0)
+            if item.widget():
+                item.widget().hide()          # gone at once, even before Qt gets round to deleting it
+                item.widget().deleteLater()
+        self.quick_chips = []
+        label = QLabel("Quick jobs")
+        label.setStyleSheet(f"color:{theme.FAINT}; font-size:12px;")
+        self.quick_row.addWidget(label)
+        for job in quick_jobs.BUILT_IN:
+            chip = self._chip(job.title, job.tip)
+            chip.clicked.connect(lambda _=False, j=job: self.use_quick_job(j))
+            self.quick_row.addWidget(chip)
+        for saved in self.cfg.saved_jobs:
+            chip = self._chip(saved["title"], saved["text"] + "\n\nRight-click to delete.", saved=True)
+            chip.clicked.connect(lambda _=False, t=saved["text"]: self._run_text(t))
+            chip.setContextMenuPolicy(Qt.CustomContextMenu)
+            chip.customContextMenuRequested.connect(
+                lambda _pos, t=saved["text"], c=chip: self._saved_menu(c, t))
+            self.quick_row.addWidget(chip)
+        self.quick_row.addStretch()
+        self.save_job_btn = QPushButton("+ Save this job")
+        self.save_job_btn.setObjectName("ghost")
+        self.save_job_btn.setStyleSheet("padding:3px 10px; font-size:12px;")
+        self.save_job_btn.setToolTip("Keep the job in the box as a quick job, so next time it's one click")
+        self.save_job_btn.clicked.connect(self.save_current_job)
+        self.quick_row.addWidget(self.save_job_btn)
+        busy = getattr(self, "state", "") == "working"
+        for chip in self.quick_chips:
+            chip.setEnabled(not busy)
+
+    def _chip(self, title: str, tip: str, saved: bool = False) -> QPushButton:
+        chip = QPushButton(("\u2605 " if saved else "") + title)
+        chip.setToolTip(tip)
+        chip.setCursor(Qt.PointingHandCursor)
+        chip.setStyleSheet(f"QPushButton {{ border-radius:13px; padding:3px 12px; font-size:12px; }}"
+                           f"QPushButton:hover {{ border-color:{theme.ACCENT}; }}")
+        self.quick_chips.append(chip)
+        return chip
+
+    def use_quick_job(self, job: quick_jobs.QuickJob):
+        """Ask for the blanks, put the finished job in the box and run it."""
+        if not job.blanks:
+            self._run_text(job.fill({}))
+            return
+        dlg = FillDialog(self, job)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._run_text(job.fill(dlg.answers()))
+
+    def _run_text(self, text: str):
+        self.job.setPlainText(text)
+        if self.run_btn.isEnabled():
+            self.run_job()
+        else:
+            self.status.setText("The job is in the box. Press Run job once the agent is ready.")
+
+    def save_current_job(self):
+        ok, msg = quick_jobs.add_saved(self.cfg.saved_jobs, self.job.toPlainText())
+        if ok:
+            self.cfg.save()
+            self._build_quick_jobs()
+        self.status.setText(msg)
+
+    def _saved_menu(self, chip: QPushButton, text: str):
+        menu = QMenu(self)
+        gone = menu.addAction("Delete this saved job")
+        if menu.exec(chip.mapToGlobal(chip.rect().bottomLeft())) is gone:
+            self.delete_saved_job(text)
+
+    def delete_saved_job(self, text: str):
+        self.cfg.saved_jobs = [s for s in self.cfg.saved_jobs if s.get("text") != text]
+        self.cfg.save()
+        self._build_quick_jobs()
+        self.status.setText("Deleted that saved job.")
 
     # ---------- jobs ----------
 
