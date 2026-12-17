@@ -15,7 +15,7 @@ def test_fill_blanks():
     assert leads.title == "Gold Coast leads" and leads.ready()
     assert "search/plumbers+in+Gold+Coast" in leads.fill({})
     text = leads.fill({"business": "electricians"})
-    assert "maps/search/electricians+in+Gold+Coast" in text and "find 5 that" in text and "{" not in text
+    assert "maps/search/electricians+in+Gold+Coast" in text and "fewer than 5" in text and "{" not in text
     assert "+in+Upper+Coomera " in leads.fill({"business": "cafes", "area": " Upper Coomera ", "count": ""})
     for job in qj.BUILT_IN:
         filled = job.fill({b.name: "X" for b in job.blanks})
@@ -64,7 +64,7 @@ def test_chips_in_window(monkeypatch):
         return QDialog.Accepted
     monkeypatch.setattr(mw.FillDialog, "exec", fake_exec)
     w.use_quick_job(qj.BUILT_IN[0])
-    assert ran and "electricians+in+Gold+Coast" in ran[-1] and "Website button" in ran[-1]
+    assert ran and "electricians+in+Gold+Coast" in ran[-1] and "no Website link" in ran[-1]
 
     # Cancel runs nothing.
     monkeypatch.setattr(mw.FillDialog, "exec", lambda dlg: QDialog.Rejected)

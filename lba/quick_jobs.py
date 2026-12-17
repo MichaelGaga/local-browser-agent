@@ -63,11 +63,13 @@ SUBURBS = ("Gold Coast", "Arundel", "Ashmore", "Benowa", "Broadbeach", "Burleigh
 BUILT_IN = (
     QuickJob(
         "Gold Coast leads",
-        "Open https://www.google.com/maps/search/{business|url}+in+{area|url} . In the results list on the "
-        "left, a business that has a website shows a Website button; skip those. Scroll the list and "
-        "find {count} that have no Website button. The phone number is usually in the list "
-        "too; only open a business if its phone isn't shown. For each one, give the business name, "
-        "suburb and phone number.",
+        "Open https://www.google.com/maps/search/{business|url}+in+{area|url} . Don't open any "
+        "business. Move the mouse over the results list on the left and scroll it down 3 times, then use "
+        "read_page_answer_question to ask: which businesses in the results have no Website link? Give "
+        "each one's name and phone number exactly as written, and its suburb if shown. If you have "
+        "fewer than {count}, scroll the list down 3 more times and ask again. Stop when you have "
+        "{count}, or the list ends. Don't list a business twice. Finish with each one's name, suburb "
+        "and phone number.",
         "Businesses with no website, with their phone numbers. Pick a trade; the area can be any "
         "suburb.",
         (Blank("business", "What kind of business?", "plumbers", "one trade works best",

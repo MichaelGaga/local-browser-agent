@@ -16,6 +16,7 @@ import time
 from concurrent.futures import Future
 from typing import Callable, Optional
 
+from . import pagetext
 from .config import Config
 from .control import Control
 from .live import LiveFeed
@@ -75,6 +76,9 @@ def make_env(cfg: Config):
             self._page = pages[0] if pages else await self._context.new_page()
             if not cfg.browser_window:
                 await size_window(self._context, self._page)
+
+        async def get_page_markdown(self) -> str:
+            return pagetext.compact(await super().get_page_markdown())
 
     return AppBrowser(
         viewport_width=VIEW_W, viewport_height=VIEW_H, headless=False,

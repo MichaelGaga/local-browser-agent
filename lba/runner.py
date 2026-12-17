@@ -138,6 +138,7 @@ def run_folder(job: str) -> Path:
 
 
 WRAP_UP_STEPS = 3
+READ_ANSWER_CHARS = 3000  # how much of a "read the page" answer the agent keeps (Fara's own is 1000)
 WRAP_UP_ASK = ("You have run out of steps. Stop browsing now and finish with the terminate action. "
                "In your answer, give everything you found so far that answers the task, and say "
                "what is still missing.")
@@ -236,7 +237,8 @@ class JobRunner:
         ctl = self.session.control if shared else None
         agent = Fara15Agent(Fara15AgentConfig(
             client_config=self.endpoint, max_rounds=self.cfg.max_steps,
-            identity="fara_qwen35", critical_points="fara-1.5", save_screenshots=True))
+            identity="fara_qwen35", critical_points="fara-1.5", save_screenshots=True,
+            max_observation_chars=READ_ANSWER_CHARS))
         ctx = None
         feed = None
         try:

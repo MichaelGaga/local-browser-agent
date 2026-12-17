@@ -28,6 +28,14 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Faster leads job (0.4.8)
+
+The leads job no longer reads Google Maps by eye. It scrolls the results list, then uses Fara's
+"read the page" step to read the list as text, so names and phone numbers come out exactly as
+written. Page text is also shorter now: long web addresses are cut to their first part and
+pictures are dropped (lba/pagetext.py), so about twice as much of a page fits in what Fara reads.
+A "read the page" answer can now be up to 3,000 characters (Fara keeps 1,000 by default).
+
 ## Leads job drop-downs (0.4.7)
 
 The leads job now has drop-down lists: 50 trades, 31 Gold Coast suburbs and how many (1, 3, 5 or 10).

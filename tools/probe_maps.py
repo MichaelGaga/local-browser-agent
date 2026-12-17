@@ -6,9 +6,14 @@ the agent reads? Never changes the build."""
 import asyncio
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from playwright.async_api import async_playwright
 from fara.environments.playwright.webpage_text_utils import WebpageTextUtilsPlaywright
+
+from lba import pagetext
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "https://www.google.com/maps/search/lawn+mowing+in+Gold+Coast"
 PHONE = re.compile(r"\(?0\d\)?[ \d]{8,11}\d|04\d\d ?\d{3} ?\d{3}")
@@ -44,13 +49,14 @@ async def main():
             print(md[:9000])
             print("<<< PROBE end")
         await page.mouse.move(200, 500)
-        for i in range(3):
+        for i in range(6):
             await page.mouse.wheel(0, 900)
             await page.wait_for_timeout(2500)
         md2 = await tu.get_page_markdown(page)
-        report("after 3 scrolls of the list", md2)
+        report("after 6 scrolls of the list", md2)
+        report("after 6 scrolls, shortened", pagetext.compact(md2))
         print("PROBE full after scroll >>>")
-        print(md2[:24000])
+        print(pagetext.compact(md2)[:3000])
         print("<<< PROBE end2")
         await page.screenshot(path="probe_maps.png")
         await b.close()
