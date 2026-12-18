@@ -28,6 +28,15 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Windows installer (0.5.1)
+
+- The download page now has **Local-Browser-Agent-Setup.exe**. Run it: it installs the app for
+  your Windows user (no admin pop-up), adds a Start menu and desktop shortcut, and lists it in
+  Settings > Apps for uninstalling. A newer Setup installs over the old one.
+- Your settings, recordings and leads live in their own folders, so updating or uninstalling
+  keeps them.
+- The zip is still there for anyone who'd rather unzip and run.
+
 ## Teach by showing (0.5.0)
 
 - Press **● Record** above the browser, then do the job yourself in the left pane. Each click,

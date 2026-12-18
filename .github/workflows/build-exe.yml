@@ -64,11 +64,34 @@ jobs:
       - name: Zip the app for the download page
         run: Compress-Archive -Path "dist\Local Browser Agent" -DestinationPath Local-Browser-Agent-Windows.zip
 
-      - name: Put the zip on the Latest release
+      - name: Build the Windows installer (Setup.exe)
+        run: |
+          $ver = (Select-String -Path lba\about.py -Pattern 'VERSION = "([0-9.]+)').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVer=$ver" installer\LocalBrowserAgent.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item dist\Local-Browser-Agent-Setup.exe | Select-Object Name, Length
+
+      - name: Test the installer (install, self-test, uninstall)
+        run: |
+          $p = Start-Process dist\Local-Browser-Agent-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          $app = "$env:LOCALAPPDATA\Programs\Local Browser Agent\Local Browser Agent.exe"
+          if (-not (Test-Path $app)) { Write-Output "INSTALLER FAIL: app not installed (exit $($p.ExitCode))"; exit 1 }
+          $lnk = Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Local Browser Agent\Local Browser Agent.lnk"
+          & $app --selftest | Out-Host
+          $un = Get-ChildItem "$env:LOCALAPPDATA\Programs\Local Browser Agent\unins*.exe" | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $app); $i++) { Start-Sleep 1 }   # the uninstaller finishes in the background
+          $gone = -not (Test-Path $app)
+          Write-Output "INSTALLER installed OK, start menu shortcut: $lnk, uninstalled cleanly: $gone"
+          if (-not $lnk -or -not $gone) { exit 1 }
+
+      - name: Put the installer and the zip on the Latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ver = (Select-String -Path lba\about.py -Pattern 'VERSION = "([^"]+)"').Matches[0].Groups[1].Value
           $date = Get-Date -Format "dd-MMM-yyyy"
           gh release delete latest --yes --cleanup-tag 2>$null
-          gh release create latest Local-Browser-Agent-Windows.zip --title "Local Browser Agent $ver - built $date" --notes "Unzip, then run Local Browser Agent.exe."
+          gh release create latest dist\Local-Browser-Agent-Setup.exe Local-Browser-Agent-Windows.zip --title "Local Browser Agent $ver - built $date" --notes "Easiest: download Local-Browser-Agent-Setup.exe and run it. It installs the app with a Start menu and desktop shortcut, and later versions install over it. Your settings, recordings and leads are kept. Or use the zip: unzip, then run Local Browser Agent.exe."
