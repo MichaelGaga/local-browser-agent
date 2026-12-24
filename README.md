@@ -28,7 +28,7 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
-## Updates itself (0.5.2)
+## Updates itself (0.5.3)
 
 - The app checks for a newer version when it opens. Press **Update now** and it installs, then opens
   again. Settings, recordings, sign-ins and leads are kept. **Check for updates** is at the top.

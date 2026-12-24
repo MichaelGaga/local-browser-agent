@@ -1,7 +1,6 @@
 """Checks GitHub for a newer Local Browser Agent and updates this copy in place.
 
-The same idea as FileBox's updater. The code's own repo is private, so new versions are read from the
-public installers repo.
+The same idea as FileBox's updater. New versions are read from this repo's Latest release.
 Installed copy: downloads the new Setup exe, runs it silently into the same folder once the app has closed,
 then opens it again. Unzipped copy: downloads the new zip and copies it over this folder instead.
 Settings and progress live in their own folder, so they are kept. Nothing is installed until Update now is pressed.
@@ -24,7 +23,7 @@ from typing import Callable
 from .about import VERSION
 
 APP, EXE = "Local Browser Agent", "Local Browser Agent.exe"
-REPO, TAG = "MichaelGaga/app-installers", "local-browser-agent"
+REPO, TAG = "MichaelGaga/local-browser-agent", "latest"
 SETUP, ZIP = "Local-Browser-Agent-Setup", "Local-Browser-Agent-Windows"   # how the downloads' names start
 API = f"https://api.github.com/repos/{REPO}/releases/tags/{TAG}"
 DOWNLOADS = f"https://github.com/{REPO}/releases/download/"

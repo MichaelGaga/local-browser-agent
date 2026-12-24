@@ -1,4 +1,4 @@
 """The app's name and version, kept in their own file so every part can read them."""
 
 APP_NAME = "Local Browser Agent"
-VERSION = "0.5.2 (proof of concept)"
+VERSION = "0.5.3 (proof of concept)"
