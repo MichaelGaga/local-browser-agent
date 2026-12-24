@@ -54,7 +54,9 @@ jobs:
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           python tools/check_live_view.py
 
+      # Optional: if the account's artifact storage is full, the build still carries on.
       - name: Upload the ready-to-run app
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Local-Browser-Agent-Windows
