@@ -29,6 +29,7 @@ from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
 from . import keys, theme
 from .answer_window import FINAL_NAME, AnswerWindow
 from .guide import Guide, GuideStep
+from .update_bar import UpdateBar
 
 log = logging.getLogger(__name__)
 
@@ -873,6 +874,11 @@ class MainWindow(QMainWindow):
         top.addWidget(logo)
         top.addWidget(brand)
         top.addWidget(ver)
+        self.update_btn = QPushButton("Check for updates")
+        self.update_btn.setObjectName("ghost")
+        self.update_btn.setToolTip("Looks on GitHub for a newer version")
+        self.update_btn.clicked.connect(lambda: self.update_bar.check())
+        top.addWidget(self.update_btn)
         top.addSpacing(14)
         top.addWidget(self.pill)
         top.addWidget(self.status, 1)
@@ -880,6 +886,9 @@ class MainWindow(QMainWindow):
         top.addWidget(guide_btn)
         top.addWidget(settings)
         lay.addLayout(top)
+
+        self.update_bar = UpdateBar(self, lambda: self.state == "working" or self.recording or self.batch is not None)
+        lay.addWidget(self.update_bar)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
@@ -1157,6 +1166,8 @@ class MainWindow(QMainWindow):
 
     def _on_setup_done(self, err: str):
         self.progress.hide()
+        if self._cancel_setup:          # the window is closing
+            return
         if err:
             self.set_state("error", err)
             if QMessageBox.question(self, "Setup didn't finish", f"{err}\n\nTry again?") == QMessageBox.Yes:

@@ -71,6 +71,8 @@ QDialog QLabel {{ background:transparent; }}
 
 QFrame#card {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:14px; }}
 QFrame#card QLabel, QFrame#card QCheckBox {{ background:transparent; }}
+QFrame#updateBar {{ background:{tint(ACCENT, 38)}; border:1px solid {ACCENT}; border-radius:12px; }}
+QFrame#updateBar QLabel {{ background:transparent; font-weight:600; }}
 QLabel#cardTitle {{ color:{MUTED}; font-size:11px; font-weight:600; letter-spacing:1px; background:transparent; }}
 QFrame#card QLabel#count {{ background:{RAISED}; color:{MUTED}; border-radius:10px; padding:0 8px;
     min-height:20px; max-height:20px; min-width:8px; font-size:11px; font-weight:600; }}

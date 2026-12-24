@@ -95,3 +95,21 @@ jobs:
           $date = Get-Date -Format "dd-MMM-yyyy"
           gh release delete latest --yes --cleanup-tag 2>$null
           gh release create latest dist\Local-Browser-Agent-Setup.exe Local-Browser-Agent-Windows.zip --title "Local Browser Agent $ver - built $date" --notes "Easiest: download Local-Browser-Agent-Setup.exe and run it. It installs the app with a Start menu and desktop shortcut, and later versions install over it. Your settings, recordings and leads are kept. Or use the zip: unzip, then run Local Browser Agent.exe."
+
+      # The app's own updater reads this release. The code stays in this private repo: only the
+      # finished downloads go across. Needs the INSTALLERS_TOKEN secret (write access to app-installers only).
+      - name: Put the downloads on the public app-installers repo
+        env:
+          GH_TOKEN: ${{ secrets.INSTALLERS_TOKEN }}
+        run: |
+          if (-not $env:GH_TOKEN) { "::warning::No INSTALLERS_TOKEN secret yet, so the public download wasn't updated."; exit 0 }
+          $repo = "MichaelGaga/app-installers"
+          $ver = (Select-String -Path lba\about.py -Pattern 'VERSION = "([0-9.]+)').Matches[0].Groups[1].Value
+          $date = Get-Date -Format "dd-MMM-yyyy"
+          $files = @("dist\Local-Browser-Agent-Setup.exe", "Local-Browser-Agent-Windows.zip")
+          gh release delete local-browser-agent --repo $repo --yes --cleanup-tag 2>$null
+          gh release create local-browser-agent $files --repo $repo --title "Local Browser Agent $ver - built $date" --notes "Local-Browser-Agent-Setup.exe installs Local Browser Agent on this PC. The zip is the same app with no installer: unzip it and run Local Browser Agent.exe. Local Browser Agent checks here for new versions and updates itself when you press Update now."
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't publish to $repo" }
+          $left = gh release view local-browser-agent --repo $repo --json assets | ConvertFrom-Json
+          if ($left.assets.Count -ne $files.Count) { throw "The public release is missing files" }
+          "Published Local Browser Agent $ver to $repo"
