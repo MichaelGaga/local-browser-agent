@@ -1,4 +1,4 @@
-# Local Browser Agent (proof of concept)
+# Local Browser Agent
 
 A free AI that drives a web browser for you, running on your own graphics card.
 You type a job, it opens its own browser, clicks and types its way through, and gives you the answer.
@@ -28,10 +28,30 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## New look (0.6.0)
+
+Five pages down the left side instead of one crowded window. Everything from before is still here.
+
+- **Drive:** the browser, with a sign over it that says who's driving. Blue is the agent, green is you,
+  yellow is your turn, red is recording. The job box, quick jobs, steps and answer are beside it.
+  Click a step to see what the agent saw; it stays up until you press **Back to the live page**.
+- **Jobs:** the ready-made jobs, your saved jobs (now up to 8) and your recordings, each with its
+  Run, Edit and Delete buttons in view.
+- **Leads:** the leads batch. Every suburb is on the page to tick, progress shows while it runs, and
+  your spreadsheets are listed with how many leads each has.
+- **History:** every past job with its answer and pictures. Search them, run one again or delete it.
+- **Settings:** all in view, nothing changes until you press **Save settings**. New: how many steps a
+  job can take (it was always 40), and buttons that open the folders your files are in.
+- Problems (say the other PC is off) show in a bar with **Try again** instead of a pop-up.
+- **Ctrl+Enter** in the job box runs the job.
+
+For whoever works on the code: the look is in `lba/ui/theme.py`, each page is its own file in `lba/ui`,
+and pushing to a `look/...` branch photographs every page on Windows (`tools/screens.py`).
+
 ## Updates itself (0.5.3)
 
 - The app checks for a newer version when it opens. Press **Update now** and it installs, then opens
-  again. Settings, recordings, sign-ins and leads are kept. **Check for updates** is at the top.
+  again. Settings, recordings, sign-ins and leads are kept. **Check for updates** is at the bottom left.
 - Jobs aren't cut off: it waits until nothing is running.
 
 ## Windows installer (0.5.1)
@@ -45,11 +65,11 @@ address it shows (it ends in `:5077`).
 
 ## Teach by showing (0.5.0)
 
-- Press **● Record** above the browser, then do the job yourself in the left pane. Each click,
+- Press **Record** above the browser, then do the job yourself in the page. Each click,
   typing and scroll is written down by which button or box you used, not where it was on screen.
-- Press **■ Stop recording**. Tap the words you typed (a trade or suburb is tapped for you) to
-  make them fill-ins, name it and Save. It becomes a **▶** chip under the job box.
-- Press the chip, pick the fill-ins (several suburbs? split them with commas) and it replays each
+- Press **Stop recording**. Tap the words you typed (a trade or suburb is tapped for you) to
+  make them fill-ins, name it and Save. It joins your quick jobs with a **▶**, and the Jobs page.
+- Press it, pick the fill-ins (several suburbs? split them with commas) and it replays each
   one straight away, with no model: about 7 seconds a suburb on Google Maps.
 - A Maps recording asks one question of the last page (which businesses have no website) and
   saves the leads to the same spreadsheet folder as the batch.
@@ -58,7 +78,7 @@ address it shows (it ends in `:5077`).
 
 ## Leads batch and new icon (0.4.9)
 
-The "Leads batch" quick job asks for a trade, the suburbs to cover (all ticked to start) and how
+The Leads page asks for a trade, the suburbs to cover (all ticked to start) and how
 many per suburb, then runs one short leads job per suburb, one after another, with no clicks.
 Every business with no website goes into one spreadsheet (CSV, opens in Excel) in
 Documents/Local Browser Agent leads, one file per trade. A business already in the file (same
@@ -88,7 +108,7 @@ instead of opening every business, so it gets through far more in 40 steps.
 
 ## Quick jobs (0.4.5)
 
-Under the job box is a row of one-click jobs. Press one, fill in any blanks (most come filled in),
+Under the job box is a list of one-click jobs. Press one, fill in any blanks (most come filled in),
 and press Run it.
 
 - **Gold Coast leads:** businesses on Google Maps with no website, with their phone numbers. You pick
@@ -97,8 +117,8 @@ and press Run it.
 - **Odds snapshot:** reads the current odds for one fight. It never signs in or bets.
 - **Fighter facts:** record, height, reach, stance and last 3 results from UFCStats.
 
-**+ Save this job** keeps whatever is in the job box as a starred quick job (up to 6).
-Right-click a starred one to delete it.
+**Save this job** keeps whatever is in the job box as a starred quick job.
+Delete one on the Jobs page, or right-click it.
 
 ## Page zoom and time taken (0.4.4)
 
@@ -106,7 +126,7 @@ Right-click a starred one to delete it.
   Chrome. In the pane, Ctrl+scroll, Ctrl+plus, Ctrl+minus and Ctrl+0 do the same.
   The zoom stays on for every page and is remembered next time. The agent sees the
   zoomed page too, so zoomed in it sees less of each page at once.
-- **Time taken:** when a job ends, the answer bar and the answer window say how long
+- **Time taken:** when a job ends, the Drive page and the answer window say how long
   it took, for example "Took 1 min 23 sec".
 
 ## Chrome itself in the left pane (0.4.3)
@@ -116,7 +136,7 @@ itself (the same trick Alt+Tab uses). It updates the moment Chrome does, so taki
 control feels like using normal Chrome. Your clicks and keys still go to the page the
 same way as before, and the agent still sees the same 1440x900 page.
 
-- The tag above the page says who is driving.
+- The sign above the page says who is driving.
 - It needs a screen of about 1920x1080 or more (Chrome holds the whole 1440x900 page
   in its hidden window). If the screen is smaller, or Windows won't draw it, the
   pane quietly goes back to the live picture from 0.4.
@@ -128,7 +148,7 @@ same way as before, and the agent still sees the same 1440x900 page.
 When a job ends, the answer opens in its own window. The text is on the left. On the
 right is the page as the job ended, with every step's picture in a strip under it.
 Click a picture to see it big, double-click to open it full size, or copy or save it.
-Press **Open answer** at the bottom of the main window to bring it back.
+Press **Open answer** on the Drive page to bring it back.
 
 ## The browser in the left pane (0.4)
 
@@ -149,6 +169,3 @@ Press **Open answer** at the bottom of the main window to bring it back.
 ## Where things are
 Everything lives in `%LOCALAPPDATA%\Local Browser Agent`: the model, the browser, and a `runs`
 folder with every screenshot and step of every job. Delete that folder to start over.
-
-## Not built yet
-Saved replays (repeat a job that worked without the model) come after the proof of concept passes.

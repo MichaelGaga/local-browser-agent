@@ -1,7 +1,8 @@
 name: Update test
 
 # Installs an older copy of the app, presses Update now and checks the new version is in place,
-# open, and still has its settings. On updates/** branches the new version is the one just built.
+# open, and still has its settings and files. On updates/** branches the old copy is what's on main
+# now and the new version is the one just built.
 # Run by hand with "live" ticked, it updates from the real public release.
 on:
   push:
@@ -24,6 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -41,4 +43,4 @@ jobs:
         run: python -m pytest -q tests/test_updater.py tests/test_ui.py
 
       - name: Update an older copy
-        run: ./tools/test_update.ps1 -Live:$${{ inputs.live == true }}
+        run: ./tools/test_update.ps1 -Live:$${{ inputs.live == true }} -OldRef "${{ github.event_name == 'push' && 'origin/main' || '' }}"

@@ -1,12 +1,24 @@
-# Builds an old copy of the app (0.0.1), lets it update itself, and checks the result.
+# Builds an old copy of the app, lets it update itself, and checks the result.
 # Without -Live, a small web server on this PC stands in for GitHub and offers the version in this checkout.
-param([switch]$Live)
+# -OldRef origin/main builds the old copy from that commit, so it's the app people really have today.
+# Without it the old copy is this checkout calling itself 0.0.1.
+param([switch]$Live, [string]$OldRef = "")
 $ErrorActionPreference = "Stop"
 $App = "Local Browser Agent"; $Dist = "Local Browser Agent"; $Spec = "browser_agent.spec"; $Iss = "installer/LocalBrowserAgent.iss"; $IssVar = "AppVer"
 $VersionFile = "lba/about.py"; $Updater = "lba/updater.py"; $SetupGlob = "dist/Local-Browser-Agent-Setup.exe"; $ZipName = "Local-Browser-Agent-Windows.zip"
 $Settings = '$env:LOCALAPPDATA\Local Browser Agent\config.json'; $PortableSettings = '$env:LOCALAPPDATA\Local Browser Agent\config.json'
-$SettingsText = '{"server_mode":"remote","server_address":"KEEP ME","guide_done":["setup","type","run","watch","answer"]}'
-$Keep = "KEEP ME"
+$SettingsText = '{"server_mode":"remote","server_address":"KEEP ME","guide_done":["setup","type","run","watch","answer"],"saved_jobs":[{"title":"My saved job","text":"Go to example.com and KEEP THIS JOB"}]}'
+$Keep = "KEEP ME", "KEEP THIS JOB"
+# His own files, in the folders the app keeps them in. An update may not change a single one.
+$Data = "$env:LOCALAPPDATA\Local Browser Agent"
+$Mine = @{
+  "$Data\recordings\Keep me.json" = '{"title":"Keep me","question":"","acts":[{"kind":"open","target":{},"value":"https://example.com"}],"blanks":[]}'
+  "$Data\runs\17-Dec-2026 8.55am - Keep me\job.txt" = "Go to example.com"
+  "$Data\runs\17-Dec-2026 8.55am - Keep me\answer.txt" = "Kept"
+  "$Data\chrome_profile\keep me.txt" = "signed in"
+  "$([Environment]::GetFolderPath('MyDocuments'))\Local Browser Agent leads\plumbers leads.csv" = "Business,Suburb,Phone,Trade,Searched in,Found on`nKeep Me Plumbing,Robina,0400 000 000,plumbers,Robina,17-Dec-2026"
+}
+foreach ($f in $Mine.Keys) { New-Item -ItemType Directory (Split-Path $f) -Force | Out-Null; [IO.File]::WriteAllText($f, $Mine[$f]) }
 
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
@@ -41,9 +53,18 @@ try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { }
 
 # ---- the old copy, and what it will be offered
 $old = Join-Path $env:RUNNER_TEMP "old"
-robocopy $root $old /E /XD .git dist dist-installer build | Out-Null
-$f = Join-Path $old $VersionFile
-[IO.File]::WriteAllText($f, ([IO.File]::ReadAllText($f) -replace $verRe, "0.0.1"))
+if ($OldRef) {
+  git archive --format=zip -o "$env:RUNNER_TEMP\old.zip" $OldRef
+  if ($LASTEXITCODE -ne 0) { throw "Couldn't get $OldRef" }
+  Expand-Archive "$env:RUNNER_TEMP\old.zip" $old
+} else {
+  robocopy $root $old /E /XD .git dist dist-installer build | Out-Null
+  $f = Join-Path $old $VersionFile
+  [IO.File]::WriteAllText($f, ([IO.File]::ReadAllText($f) -replace $verRe, "0.0.1"))
+}
+$oldVer = [regex]::Match((Get-Content (Join-Path $old $VersionFile) -Raw), $verRe).Value
+if ($oldVer -eq $newVer) { throw "The old copy is already $newVer" }
+"Old copy: $oldVer. New version: $newVer."
 $server = $null
 if (-not $Live) {
   Build $root $newVer
@@ -61,7 +82,7 @@ if (-not $Live) {
   if ($t -notmatch '127\.0\.0\.1:8765/release') { throw "Couldn't point the old copy at the stand-in" }
   [IO.File]::WriteAllText($f, $t)
 }
-Build $old "0.0.1"
+Build $old $oldVer
 
 function Try-Update($kind, $exe, $settingsPath) {
   "---- $kind copy: $exe" | Out-Host
@@ -87,11 +108,12 @@ function Try-Update($kind, $exe, $settingsPath) {
   Picture "$kind-after"
   if (-not $ok) { throw "$kind copy didn't update and reopen" }
   if (-not (Running $exe).Count) { throw "$kind copy didn't stay open after the update" }
-  if (-not (Select-String -Path $settingsPath -SimpleMatch $Keep -Quiet)) { throw "$kind copy lost its settings" }
+  foreach ($k in $Keep) { if (-not (Select-String -Path $settingsPath -SimpleMatch $k -Quiet)) { throw "$kind copy lost $k from its settings" } }
+  foreach ($f in $Mine.Keys) { if (-not (Test-Path $f) -or [IO.File]::ReadAllText($f) -ne $Mine[$f]) { throw "$kind copy changed or lost $f" } }
   Running $exe | Stop-Process -Force
   Start-Sleep 3
   $left = @(Get-ChildItem $env:TEMP -Directory -Filter "*-update-*")
-  "$kind copy: updated after $($i * 2 + 2)s, reopened, settings kept, temp folders left: $($left.Count)" | Out-Host
+  "$kind copy: updated after $($i * 2 + 2)s, reopened, settings, saved job, recording, past job, sign-in folder and leads kept, temp folders left: $($left.Count)" | Out-Host
 }
 
 # ---- the installed copy
@@ -105,7 +127,7 @@ $shown = { (Get-ItemProperty $reg | Where-Object { $_.DisplayName -eq $App -or $
 Try-Update "installed" "$dir\$App.exe" $ExecutionContext.InvokeCommand.ExpandString($Settings)
 $v = & $shown
 if ($v -ne $newVer) { throw "Windows shows version $v, not $newVer" }
-"INSTALLED COPY OK: 0.0.1 -> $v"
+"INSTALLED COPY OK: $oldVer -> $v"
 
 # ---- the unzipped copy
 if ($ZipName) {

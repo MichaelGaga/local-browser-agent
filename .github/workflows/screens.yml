@@ -1,6 +1,6 @@
 name: Screens
 
-# Runs every test, then opens the real app on Windows and photographs each page at 100% and 125%
+# Runs every test, and opens the real app on Windows and photographs each page at 100% and 125%
 # scaling. The pictures are printed as text in the log. Only for look/** branches, or by hand.
 on:
   push:
@@ -11,9 +11,13 @@ permissions:
   contents: read
 
 jobs:
-  screens:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tests, "100", "125"]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,27 +34,16 @@ jobs:
           python -m pip install -r requirements.txt pytest
 
       - name: Run every test
-        continue-on-error: true
-        id: tests
+        if: matrix.part == 'tests'
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
         run: python -m pytest -q
 
-      - name: Screens at 100%
+      - name: Photograph every page
+        if: matrix.part != 'tests'
         env:
           PYTHONIOENCODING: utf-8
         run: |
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          python tools/screens.py 100
-
-      - name: Screens at 125%
-        env:
-          PYTHONIOENCODING: utf-8
-        run: |
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          python tools/screens.py 125
-
-      - name: Did every test pass?
-        if: steps.tests.outcome != 'success'
-        run: exit 1
+          python tools/screens.py ${{ matrix.part }}
