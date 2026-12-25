@@ -44,7 +44,7 @@ function Picture($name) {
   $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
   $s = [Convert]::ToBase64String($ms.ToArray())
   "==PICTURE $name.png==" | Out-Host
-  for ($i = 0; $i -lt $s.Length; $i += 3000) { "==B64 " + $s.Substring($i, [Math]::Min(3000, $s.Length - $i)) | Out-Host }
+  for ($i = 0; $i -lt $s.Length; $i += 1000) { "==B64 " + $s.Substring($i, [Math]::Min(1000, $s.Length - $i)) | Out-Host }
   "==END==" | Out-Host
 }
 function Running($exe) { @(Get-Process | Where-Object { $_.Path -eq $exe }) }
