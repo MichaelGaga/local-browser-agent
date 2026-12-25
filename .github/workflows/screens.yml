@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, "100", "125"]
+        part: [tests, startup, "100", "125"]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -40,8 +40,14 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python -m pytest -q
 
+      - name: Start it many times
+        if: matrix.part == 'startup'
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/check_startup.py 60
+
       - name: Photograph every page
-        if: matrix.part != 'tests'
+        if: matrix.part == '100' || matrix.part == '125'
         env:
           PYTHONIOENCODING: utf-8
         run: |
