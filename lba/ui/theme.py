@@ -1,34 +1,41 @@
-"""The app's look: colours, the Inter font, the stylesheet, line icons and the step cards."""
+"""The app's look: road signs. Colours, fonts, the stylesheet, line icons and the step list.
+
+Dark asphalt round the edge, white panels in the middle, and one sign over the browser that
+says who is driving. The colours mean the same thing everywhere: blue is the agent, green is
+you, yellow is "your turn", red is recording, stopping or a problem.
+"""
 
 import math
+import re
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath,
-                           QPen, QPixmap, QPolygonF)
-from PySide6.QtWidgets import QListWidget, QStyle, QStyledItemDelegate
+                           QPalette, QPen, QPixmap, QPolygonF)
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QListWidget, QStyle, QStyledItemDelegate, QVBoxLayout
 
 from ..paths import resource
 
-BG = "#0B0D12"          # window
-SURFACE = "#12151C"     # cards
-RAISED = "#191D27"      # fields, buttons
-HOVER = "#212634"
-BORDER = "#252A37"
-TEXT = "#E7E9EF"
-MUTED = "#8B92A5"
-FAINT = "#5B6275"
-ACCENT = "#7C6CFF"
-ACCENT_2 = "#5B8CFF"
-GREEN = "#34D399"
-AMBER = "#FBBF24"
-BLUE = "#60A5FA"
-RED = "#F87171"
+ROAD = "#1B1F24"        # the asphalt round the edge
+ROAD_2 = "#2B3138"      # raised bits on it
+ROAD_TEXT = "#C6CDD4"
+BG = "#E6EAED"          # behind the panels
+SURFACE = "#FFFFFF"     # panels
+RAISED = "#F2F4F6"      # quiet buttons, rows
+HOVER = "#E3E8EC"
+BORDER = "#CBD2D9"
+TEXT = "#15191E"
+MUTED = "#525D68"
+FAINT = "#747F89"
+BLUE = "#0B35E0"        # the agent, and the main button (the blue of the app's icon)
+BLUE_DARK = "#0828AE"
+GREEN = "#00774A"       # you
+YELLOW = "#FFC629"      # your turn
+RED = "#C4202B"         # recording, stop, a problem
+ACCENT = BLUE
 
-GRADIENT = f"qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {ACCENT}, stop:1 {ACCENT_2})"
-GRADIENT_HOVER = "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #8E80FF, stop:1 #739CFF)"
-
-FAMILY = "Inter"
+FAMILY = "Inter"        # everything you read
+SIGN = "Overpass"       # headings, buttons and signs: the lettering used on highway signs
 _fonts_loaded = False
 
 
@@ -38,9 +45,14 @@ def tint(hex_color: str, alpha: int) -> str:
     return f"rgba({c.red()},{c.green()},{c.blue()},{alpha})"
 
 
+def ink_on(color: str) -> str:
+    """Black or white, whichever reads better on this colour."""
+    return TEXT if QColor(color).lightness() > 140 or color == YELLOW else "#FFFFFF"
+
+
 def load_fonts() -> str:
-    """Loads the Inter font shipped with the app. Falls back to Segoe UI if it can't."""
-    global _fonts_loaded, FAMILY
+    """Loads the fonts shipped with the app. Falls back to Segoe UI if it can't."""
+    global _fonts_loaded, FAMILY, SIGN
     if not _fonts_loaded:
         _fonts_loaded = True
         found = False
@@ -50,7 +62,28 @@ def load_fonts() -> str:
                 found = True
         if not found and "Inter" not in QFontDatabase.families():
             FAMILY = "Segoe UI Variable Text" if "Segoe UI Variable Text" in QFontDatabase.families() else "Segoe UI"
+        path = resource("fonts/Overpass-Bold.ttf")
+        if not (path.exists() and QFontDatabase.addApplicationFont(str(path)) >= 0):
+            SIGN = FAMILY
     return FAMILY
+
+
+def apply(app: QApplication) -> None:
+    """The same light look on every PC, also when Windows itself is in dark mode."""
+    load_fonts()
+    app.setStyle("Fusion")
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Light)
+    pal = QPalette()
+    for role, color in ((QPalette.Window, BG), (QPalette.Base, SURFACE), (QPalette.AlternateBase, RAISED),
+                        (QPalette.Button, RAISED), (QPalette.Text, TEXT), (QPalette.WindowText, TEXT),
+                        (QPalette.ButtonText, TEXT), (QPalette.ToolTipBase, ROAD), (QPalette.ToolTipText, "#FFFFFF"),
+                        (QPalette.Highlight, BLUE), (QPalette.HighlightedText, "#FFFFFF"),
+                        (QPalette.PlaceholderText, FAINT)):
+        pal.setColor(role, QColor(color))
+    app.setPalette(pal)
+    app.setFont(font(14))
 
 
 def font(px: int, weight: QFont.Weight = QFont.Normal) -> QFont:
@@ -60,87 +93,162 @@ def font(px: int, weight: QFont.Weight = QFont.Normal) -> QFont:
     return f
 
 
+def sign_font(px: int) -> QFont:
+    f = QFont(SIGN)
+    f.setPixelSize(px)
+    f.setWeight(QFont.Bold)
+    return f
+
+
 def stylesheet() -> str:
     fam = f'"{FAMILY}", "Segoe UI Variable Text", "Segoe UI", sans-serif'
+    sign = f'"{SIGN}", "{FAMILY}", "Segoe UI", sans-serif'
     return f"""
 * {{ font-family: {fam}; }}
-QWidget {{ background:{BG}; color:{TEXT}; font-size:13px; }}
-QToolTip {{ background:{RAISED}; color:{TEXT}; border:1px solid {BORDER}; border-radius:6px; padding:6px 8px; }}
-QDialog {{ background:{SURFACE}; }}
-QDialog QLabel {{ background:transparent; }}
+QWidget {{ color:{TEXT}; font-size:14px; }}
+QMainWindow, QWidget#pages, QWidget#page {{ background:{BG}; }}
+QDialog, QMessageBox {{ background:{SURFACE}; }}
+QToolTip {{ background:{ROAD}; color:white; border:none; padding:6px 8px; font-size:13px; }}
 
-QFrame#card {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:14px; }}
-QFrame#card QLabel, QFrame#card QCheckBox {{ background:transparent; }}
-QFrame#updateBar {{ background:{tint(ACCENT, 38)}; border:1px solid {ACCENT}; border-radius:12px; }}
-QFrame#updateBar QLabel {{ background:transparent; font-weight:600; }}
-QLabel#cardTitle {{ color:{MUTED}; font-size:11px; font-weight:600; letter-spacing:1px; background:transparent; }}
-QFrame#card QLabel#count {{ background:{RAISED}; color:{MUTED}; border-radius:10px; padding:0 8px;
-    min-height:20px; max-height:20px; min-width:8px; font-size:11px; font-weight:600; }}
-QLabel#brand {{ font-size:15px; font-weight:600; background:transparent; }}
-QLabel#version {{ color:{FAINT}; font-size:12px; background:transparent; }}
-QLabel#muted {{ color:{MUTED}; background:transparent; }}
-QLabel#chip {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:13px; padding:4px 12px; color:{MUTED}; font-size:12px; }}
+QFrame#card {{ background:{SURFACE}; border:1px solid {BORDER}; border-radius:12px; }}
+QFrame#line {{ background:{BORDER}; border:none; }}
+QFrame#row {{ background:{RAISED}; border:1px solid {RAISED}; border-radius:9px; }}
+QFrame#row:hover {{ border-color:{BORDER}; }}
+QLabel#h1 {{ font-family:{sign}; font-size:27px; font-weight:700; }}
+QLabel#h2 {{ font-family:{sign}; font-size:18px; font-weight:700; }}
+QLabel#h3 {{ font-family:{sign}; font-size:16px; font-weight:700; }}
+QLabel#muted {{ color:{MUTED}; }}
+QLabel#small {{ color:{MUTED}; font-size:13px; }}
+QLabel#field {{ font-weight:600; }}
 
-QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox {{
-    background:{RAISED}; border:1px solid {BORDER}; border-radius:10px; padding:8px 10px;
-    selection-background-color:{ACCENT}; }}
-QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus {{ border:1px solid {ACCENT}; }}
-QPlainTextEdit#bare {{ background:transparent; border:none; padding:4px 2px; font-size:14px; }}
-QPlainTextEdit#answer {{ background:transparent; border:none; padding:2px; font-size:14px; }}
-QTextBrowser#answer {{ background:transparent; border:none; padding:4px; font-size:15px; color:{TEXT}; selection-background-color:{tint(ACCENT, 110)}; }}
-QLineEdit#addressBar {{ border-radius:17px; padding:7px 14px; background:{RAISED}; }}
-QComboBox::drop-down {{ border:none; width:28px; }}
+QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {{
+    background:{SURFACE}; border:1px solid #AEB8C1; border-radius:8px; padding:7px 10px;
+    selection-background-color:{BLUE}; selection-color:white; }}
+QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus {{
+    border:2px solid {BLUE}; padding:6px 9px; }}
+QPlainTextEdit:read-only {{ background:{RAISED}; color:{MUTED}; }}
+QLineEdit#addressBar {{ background:{RAISED}; border-color:{RAISED}; }}
+QLineEdit#addressBar:focus {{ background:{SURFACE}; border-color:{BLUE}; }}
+QTextBrowser#answer {{ background:transparent; border:none; padding:2px; font-size:15px; }}
+QComboBox QLineEdit, QComboBox QLineEdit:focus {{ border:none; padding:0; background:transparent; }}
+QComboBox::drop-down {{ border:none; width:30px; }}
 QComboBox::down-arrow {{ image:url("{resource("chevron-down.png").as_posix()}"); width:12px; height:8px; }}
-QComboBox QAbstractItemView {{ background:{RAISED}; border:1px solid {BORDER}; border-radius:8px;
-    selection-background-color:{HOVER}; padding:4px; outline:none; }}
-QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width:0; border:none; }}
+QComboBox QAbstractItemView {{ background:{SURFACE}; border:1px solid {BORDER};
+    selection-background-color:{BLUE}; selection-color:white; outline:none; }}
+QComboBox QAbstractItemView::item {{ min-height:26px; padding:0 6px; }}
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QSpinBox::up-button, QSpinBox::down-button {{
+    width:0; border:none; }}
 
-QPushButton {{ background:{RAISED}; border:1px solid {BORDER}; border-radius:10px; padding:8px 16px; font-weight:500; }}
-QPushButton:hover {{ background:{HOVER}; border-color:#323949; }}
+QPushButton {{ background:{SURFACE}; border:1px solid #AEB8C1; border-radius:8px; padding:7px 14px;
+    font-weight:600; }}
+QPushButton:hover {{ background:{HOVER}; }}
 QPushButton:pressed {{ background:{BORDER}; }}
-QPushButton:disabled {{ color:{FAINT}; background:{SURFACE}; border-color:{BORDER}; }}
-QPushButton#primary {{ background:{GRADIENT}; border:none; color:white; font-weight:600; }}
-QPushButton#primary:hover {{ background:{GRADIENT_HOVER}; }}
-QPushButton#primary:disabled {{ background:{tint(ACCENT, 50)}; color:{tint("#FFFFFF", 110)}; }}
-QPushButton#ghost {{ background:transparent; border:1px solid transparent; color:{MUTED}; }}
-QPushButton#ghost:hover {{ background:{RAISED}; color:{TEXT}; }}
-QPushButton#ghost:disabled {{ color:{FAINT}; background:transparent; }}
-QPushButton#icon {{ background:transparent; border:1px solid transparent; border-radius:17px; padding:0;
+QPushButton:focus {{ border:2px solid {BLUE}; padding:6px 13px; }}
+QPushButton:disabled {{ color:#98A2AB; background:{RAISED}; border-color:#DCE1E5; }}
+QPushButton#primary {{ background:{BLUE}; border-color:{BLUE}; color:white; font-family:{sign}; font-size:15px; font-weight:700; }}
+QPushButton#primary:hover {{ background:{BLUE_DARK}; border-color:{BLUE_DARK}; }}
+QPushButton#primary:focus {{ border:2px solid {ROAD}; }}
+QPushButton#primary:disabled {{ background:#C9D0DB; border-color:#C9D0DB; color:#F5F7F9; }}
+QPushButton#danger {{ color:{RED}; }}
+QPushButton#danger:hover {{ background:{RED}; border-color:{RED}; color:white; }}
+QPushButton#danger:disabled {{ color:#98A2AB; }}
+QPushButton#stop {{ background:{RED}; border-color:{RED}; color:white; font-family:{sign}; font-size:15px; font-weight:700; }}
+QPushButton#stop:hover {{ background:#9E1821; border-color:#9E1821; }}
+QPushButton#stop:disabled {{ background:{RAISED}; border-color:#DCE1E5; color:#98A2AB; }}
+QPushButton#small {{ padding:4px 10px; font-size:13px; }}
+QPushButton#small:focus {{ padding:3px 9px; }}
+QPushButton#icon {{ background:transparent; border:1px solid transparent; border-radius:8px; padding:0;
     min-width:34px; max-width:34px; min-height:34px; max-height:34px; }}
-QPushButton#icon:hover {{ background:{RAISED}; border-color:{BORDER}; }}
-QPushButton#choice {{ text-align:left; padding:14px 16px; font-size:14px; border-radius:12px; }}
-QPushButton#choice:checked {{ border:1px solid {ACCENT}; background:{tint(ACCENT, 28)}; }}
+QPushButton#icon:hover {{ background:{HOVER}; }}
+QPushButton#icon:disabled {{ color:#98A2AB; }}
+QPushButton#pick {{ text-align:left; background:{RAISED}; border-color:{RAISED}; padding:7px 12px; font-weight:500; }}
+QPushButton#pick:hover {{ background:{SURFACE}; border-color:{BLUE}; }}
+QPushButton#pick:disabled {{ color:#98A2AB; }}
+QPushButton#tab {{ background:transparent; border:none; border-bottom:3px solid transparent; border-radius:0;
+    padding:4px 2px 5px 2px; color:{MUTED}; font-family:{sign}; font-size:16px; font-weight:700; }}
+QPushButton#tab:hover {{ color:{TEXT}; }}
+QPushButton#tab:checked {{ color:{TEXT}; border-bottom-color:{BLUE}; }}
+QPushButton#choice {{ text-align:left; padding:12px 14px; border-radius:10px; }}
+QPushButton#choice:checked {{ border:2px solid {BLUE}; background:{tint(BLUE, 16)}; padding:11px 13px; }}
+QPushButton#tick {{ padding:6px 6px; font-weight:500; font-size:13px; }}
+QPushButton#tick:checked {{ background:{BLUE}; border-color:{BLUE}; color:white; font-weight:600; }}
+QPushButton#tick:checked:hover {{ background:{BLUE_DARK}; }}
+QPushButton#onSign {{ background:white; border:none; color:{TEXT}; font-family:{sign}; font-size:15px; font-weight:700;
+    padding:8px 18px; }}
+QPushButton#onSign:hover {{ background:#E3E8EC; }}
 
-QCheckBox {{ spacing:10px; background:transparent; }}
-QCheckBox::indicator {{ width:18px; height:18px; border-radius:5px; border:1px solid #3A4152; background:{RAISED}; }}
-QCheckBox::indicator:checked {{ background:{ACCENT}; border-color:{ACCENT}; }}
+QCheckBox {{ spacing:10px; }}
+QCheckBox::indicator {{ width:18px; height:18px; border-radius:5px; border:1px solid #8D98A3; background:{SURFACE}; }}
+QCheckBox::indicator:checked {{ background:{BLUE}; border-color:{BLUE}; image:url("{resource("tick.png").as_posix()}"); }}
+QCheckBox::indicator:focus {{ border:2px solid {ROAD}; }}
 
-QProgressBar {{ background:{RAISED}; border:none; border-radius:3px; max-height:6px; }}
-QProgressBar::chunk {{ background:{GRADIENT}; border-radius:3px; }}
-
-QLabel#pill {{ border-radius:13px; padding:4px 12px; font-weight:600; font-size:12px; }}
-QLabel#driver {{ border-radius:10px; padding:9px 12px; font-weight:500; }}
+QProgressBar {{ background:{BORDER}; border:none; border-radius:4px; max-height:8px; min-height:8px; }}
+QProgressBar::chunk {{ background:{BLUE}; border-radius:4px; }}
 
 QListWidget {{ background:transparent; border:none; outline:none; }}
 QListWidget::item {{ border:none; }}
+QListWidget#plain {{ background:{RAISED}; border-radius:9px; padding:6px; }}
+QListWidget#plain::item {{ padding:4px 6px; }}
+QListWidget#strip::item {{ color:{MUTED}; border:2px solid transparent; border-radius:8px; padding:3px; font-size:13px; }}
+QListWidget#strip::item:selected {{ background:{RAISED}; color:{TEXT}; border-color:{BLUE}; }}
+QScrollArea, QScrollArea > QWidget > QWidget#clear {{ background:transparent; border:none; }}
 
 QSplitter::handle {{ background:transparent; }}
 QSplitter::handle:horizontal {{ width:12px; }}
 
-QScrollBar:vertical {{ background:transparent; width:10px; margin:2px; }}
-QScrollBar::handle:vertical {{ background:#2B3140; border-radius:3px; min-height:30px; }}
-QScrollBar::handle:vertical:hover {{ background:#3A4256; }}
-QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background:none; height:0; }}
-QScrollBar:horizontal {{ height:0; }}
+QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}
+QScrollBar::handle:vertical {{ background:#A9B3BD; border-radius:4px; min-height:30px; }}
+QScrollBar::handle:vertical:hover {{ background:#7F8A95; }}
+QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}
+QScrollBar::handle:horizontal {{ background:#A9B3BD; border-radius:4px; min-width:30px; }}
+QScrollBar::handle:horizontal:hover {{ background:#7F8A95; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width:0; height:0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background:none; }}
 
-QMessageBox {{ background:{SURFACE}; }}
-QDialogButtonBox QPushButton {{ min-width:90px; }}
+QFrame#rail {{ background:{ROAD}; border:none; }}
+QFrame#rail QLabel {{ color:white; }}
+QLabel#railName {{ font-family:{sign}; font-size:14px; font-weight:700; }}
+QLabel#railVersion {{ color:{ROAD_TEXT}; font-size:12px; }}
+QPushButton#rail {{ background:{ROAD_2}; border:1px solid {ROAD_2}; color:white; font-size:12px; font-weight:500;
+    padding:6px 4px; }}
+QPushButton#rail:hover {{ border-color:#7F8A95; }}
+QFrame#foot {{ background:{ROAD}; border:none; }}
+QFrame#foot QLabel {{ color:{ROAD_TEXT}; font-size:13px; }}
+QFrame#foot QLabel#pill {{ border-radius:6px; padding:3px 10px; font-family:{sign}; font-size:13px; font-weight:700; }}
+
+QFrame#updateBar {{ background:{YELLOW}; border:none; border-radius:10px; }}
+QFrame#updateBar QLabel {{ font-weight:600; }}
+QFrame#notice {{ background:{SURFACE}; border:2px solid {BLUE}; border-radius:10px; }}
+QFrame#notice[kind="problem"] {{ border-color:{RED}; }}
 """
+
+
+# ---------- small building blocks shared by the pages ----------
+
+def card(spacing: int = 10, margins=(18, 16, 18, 18)) -> tuple[QFrame, QVBoxLayout]:
+    f = QFrame()
+    f.setObjectName("card")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(*margins)
+    lay.setSpacing(spacing)
+    return f, lay
+
+
+def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
+    lab = QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    lab.setWordWrap(wrap)
+    return lab
 
 
 # ---------- line icons, drawn so they stay sharp at any size ----------
 
 def icon(name: str, color: str = TEXT, size: int = 18) -> QIcon:
+    return QIcon(icon_pixmap(name, color, size))
+
+
+def icon_pixmap(name: str, color: str = TEXT, size: int = 18) -> QPixmap:
     scale = 3
     pm = QPixmap(size * scale, size * scale)
     pm.fill(Qt.transparent)
@@ -167,6 +275,26 @@ def icon(name: str, color: str = TEXT, size: int = 18) -> QIcon:
             a = math.radians(k * 45)
             p.drawLine(QPointF(12 + 6.5 * math.cos(a), 12 + 6.5 * math.sin(a)),
                        QPointF(12 + 9 * math.cos(a), 12 + 9 * math.sin(a)))
+    elif name == "wheel":                       # a steering wheel: who's driving
+        p.drawEllipse(QPointF(12, 12), 9, 9)
+        p.drawEllipse(QPointF(12, 12.5), 2.4, 2.4)
+        p.drawLine(QPointF(3.4, 11), QPointF(9.6, 12))
+        p.drawLine(QPointF(20.6, 11), QPointF(14.4, 12))
+        p.drawLine(QPointF(12, 15), QPointF(12, 20.6))
+    elif name == "list":
+        for y in (6, 12, 18):
+            p.drawPoint(QPointF(4.5, y))
+            p.drawLine(QPointF(9, y), QPointF(20, y))
+    elif name == "pin":
+        path = QPainterPath(QPointF(12, 21))
+        path.cubicTo(QPointF(5, 14), QPointF(5, 11), QPointF(5, 9.5))
+        path.cubicTo(QPointF(5, 1), QPointF(19, 1), QPointF(19, 9.5))
+        path.cubicTo(QPointF(19, 11), QPointF(19, 14), QPointF(12, 21))
+        p.drawPath(path)
+        p.drawEllipse(QPointF(12, 9.6), 2.6, 2.6)
+    elif name == "clock":
+        p.drawEllipse(QPointF(12, 12), 9, 9)
+        p.drawPolyline(QPolygonF([QPointF(12, 6.5), QPointF(12, 12), QPointF(16, 14.5)]))
     elif name == "help":
         p.drawEllipse(QPointF(12, 12), 9, 9)
         path = QPainterPath(QPointF(9.5, 9.5))
@@ -174,9 +302,17 @@ def icon(name: str, color: str = TEXT, size: int = 18) -> QIcon:
         path.cubicTo(QPointF(14.5, 11.5), QPointF(12, 11.5), QPointF(12, 13.5))
         p.drawPath(path)
         p.drawPoint(QPointF(12, 17))
+    elif name == "warning":                     # the yellow diamond road sign
+        p.drawPolygon(QPolygonF([QPointF(12, 2), QPointF(22, 12), QPointF(12, 22), QPointF(2, 12)]))
+        p.drawLine(QPointF(12, 7.5), QPointF(12, 13))
+        p.drawPoint(QPointF(12, 16.5))
     elif name == "copy":
         p.drawRoundedRect(QRectF(8.5, 8.5, 11, 11), 2.5, 2.5)
         p.drawPolyline(QPolygonF([QPointF(5, 15.5), QPointF(5, 6.5), QPointF(6.5, 5), QPointF(15.5, 5)]))
+    elif name == "save":
+        p.drawLine(QPointF(12, 4), QPointF(12, 15))
+        p.drawPolyline(QPolygonF([QPointF(7.5, 11), QPointF(12, 15.5), QPointF(16.5, 11)]))
+        p.drawPolyline(QPolygonF([QPointF(4.5, 16), QPointF(4.5, 20), QPointF(19.5, 20), QPointF(19.5, 16)]))
     elif name == "folder":
         path = QPainterPath(QPointF(4, 7))
         for x, y in ((9.5, 7), (11.5, 9), (20, 9), (20, 18), (4, 18)):
@@ -189,28 +325,38 @@ def icon(name: str, color: str = TEXT, size: int = 18) -> QIcon:
     elif name == "stop":
         p.setBrush(QColor(color))
         p.drawRoundedRect(QRectF(6.5, 6.5, 11, 11), 2, 2)
+    elif name == "record":
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(12, 12), 6, 6)
+    elif name == "picture":
+        p.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(4, 17), QPointF(9.5, 11.5), QPointF(13, 15), QPointF(15.5, 12.5),
+                                  QPointF(20, 17)]))
     elif name == "pointer":
         p.drawPolygon(QPolygonF([QPointF(6, 3.5), QPointF(6, 19), QPointF(10.2, 15.2), QPointF(13, 21),
                                  QPointF(15.6, 19.8), QPointF(12.9, 14.2), QPointF(18.5, 14)]))
     p.end()
     pm.setDevicePixelRatio(scale)
-    return QIcon(pm)
+    return pm
 
 
-# ---------- the step list: one small card per step ----------
+# ---------- the step list: stops along a route ----------
 
 NUMBER, ACTION, THOUGHT = Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
 
 
 class StepDelegate(QStyledItemDelegate):
-    PAD, BADGE = 12, 24
+    """One stop per step: a numbered dot on a line, what it did, and why."""
+    PAD, BADGE = 9, 24
 
     def _texts(self, index):
         action = str(index.data(ACTION) or index.data(Qt.DisplayRole) or "")
         thought = str(index.data(THOUGHT) or "")
+        if len(action) > 200:
+            action = action[:197].rstrip() + "…"
         if len(thought) > 200:
             thought = thought[:197].rstrip() + "…"
-        return str(index.data(NUMBER) or ""), action, thought
+        return str(index.data(NUMBER) or ""), breakable(action), breakable(thought)
 
     def _width(self, option) -> int:
         w = option.rect.width()
@@ -220,8 +366,9 @@ class StepDelegate(QStyledItemDelegate):
 
     def _text_rects(self, width: int, action: str, thought: str):
         tw = width - self.PAD * 2 - self.BADGE - 12
-        a = QFontMetrics(font(13, QFont.DemiBold)).boundingRect(QRect(0, 0, tw, 10000), Qt.TextWordWrap, action)
-        t = QFontMetrics(font(12)).boundingRect(QRect(0, 0, tw, 10000), Qt.TextWordWrap, thought) \
+        flags = Qt.TextWordWrap
+        a = QFontMetrics(font(14, QFont.DemiBold)).boundingRect(QRect(0, 0, tw, 10000), flags, action)
+        t = QFontMetrics(font(13)).boundingRect(QRect(0, 0, tw, 10000), flags, thought) \
             if thought else QRect()
         return tw, a.height(), t.height()
 
@@ -229,43 +376,50 @@ class StepDelegate(QStyledItemDelegate):
         _, action, thought = self._texts(index)
         width = self._width(option)
         _, ah, th = self._text_rects(width, action, thought)
-        h = self.PAD * 2 + ah + (th + 4 if th else 0)
+        h = self.PAD * 2 + ah + (th + 3 if th else 0)
         return QSize(width, max(h, self.BADGE + self.PAD * 2))
 
     def paint(self, p: QPainter, option, index):
         num, action, thought = self._texts(index)
-        r = option.rect.adjusted(2, 2, -2, -2)
+        r = option.rect
         selected = bool(option.state & QStyle.State_Selected)
         hover = bool(option.state & QStyle.State_MouseOver)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         if selected or hover:
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(RAISED if selected else "#151923"))
-            p.drawRoundedRect(QRectF(r), 10, 10)
-            if selected:
-                p.setBrush(QColor(ACCENT))
-                p.drawRoundedRect(QRectF(r.x(), r.y() + 10, 3, r.height() - 20), 1.5, 1.5)
-        # number badge
+            p.setBrush(QColor(RAISED))
+            p.drawRoundedRect(QRectF(r.adjusted(0, 1, 0, -1)), 9, 9)
         b = QRectF(r.x() + self.PAD, r.y() + self.PAD - 2, self.BADGE, self.BADGE)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(ACCENT) if selected else QColor(tint_q(ACCENT, 45)))
-        p.drawEllipse(b)
-        p.setPen(QColor("white") if selected else QColor("#B9B1FF"))
-        p.setFont(font(11, QFont.Bold))
+        cx = b.center().x()
+        p.setPen(QPen(QColor(tint_q(BLUE, 90)), 3))              # the road between the stops
+        if index.row() > 0:
+            p.drawLine(QPointF(cx, r.y()), QPointF(cx, b.y()))
+        if index.row() < index.model().rowCount() - 1:
+            p.drawLine(QPointF(cx, b.bottom()), QPointF(cx, r.bottom() + 1))
+        p.setPen(QPen(QColor(BLUE), 2))
+        p.setBrush(QColor(BLUE if selected else SURFACE))
+        p.drawEllipse(b.adjusted(1, 1, -1, -1))
+        p.setPen(QColor("white" if selected else BLUE))
+        p.setFont(font(12 if len(num) < 3 else 10, QFont.Bold))
         p.drawText(b, Qt.AlignCenter, num)
-        # text
-        tw, ah, th = self._text_rects(r.width() + 4, action, thought)
+        tw, ah, th = self._text_rects(r.width(), action, thought)
         x = int(b.right()) + 12
-        y = r.y() + self.PAD - 2
+        y = r.y() + self.PAD
+        flags = Qt.TextWordWrap
         p.setPen(QColor(TEXT))
-        p.setFont(font(13, QFont.DemiBold))
-        p.drawText(QRect(x, y, tw, ah), Qt.TextWordWrap, action)
+        p.setFont(font(14, QFont.DemiBold))
+        p.drawText(QRect(x, y, tw, ah), flags, action)
         if thought:
             p.setPen(QColor(MUTED))
-            p.setFont(font(12))
-            p.drawText(QRect(x, y + ah + 4, tw, th), Qt.TextWordWrap, thought)
+            p.setFont(font(13))
+            p.drawText(QRect(x, y + ah + 3, tw, th), flags, thought)
         p.restore()
+
+
+def breakable(text: str) -> str:
+    """Lets a long web address wrap at its slashes instead of running off the edge."""
+    return re.sub(r"\S{28,}", lambda m: re.sub(r"([/&+?=._-])", "\\1\u200b", m.group(0)), text)
 
 
 def tint_q(hex_color: str, alpha: int) -> QColor:
@@ -275,15 +429,15 @@ def tint_q(hex_color: str, alpha: int) -> QColor:
 
 
 class StepList(QListWidget):
-    """The step cards, with a hint when there are none yet."""
+    """The steps, with a hint when there are none yet."""
 
     def __init__(self, empty_text: str):
         super().__init__()
         self.empty_text = empty_text
         self.setItemDelegate(StepDelegate(self))
         self.setMouseTracking(True)
-        self.setSpacing(2)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -294,31 +448,14 @@ class StepList(QListWidget):
         if self.count():
             return
         p = QPainter(self.viewport())
-        p.setRenderHint(QPainter.Antialiasing)
-        r = self.viewport().rect()
-        cx, cy = r.center().x(), r.center().y() - 20
-        p.setPen(QPen(QColor(BORDER), 2, Qt.DashLine))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(cx - 22, cy - 22, 44, 44), 12, 12)
-        p.setPen(QPen(QColor(FAINT), 2, Qt.SolidLine, Qt.RoundCap))
-        for k, w in enumerate((16, 12, 14)):
-            p.drawLine(QPointF(cx - 8, cy - 7 + k * 7), QPointF(cx - 8 + w, cy - 7 + k * 7))
         p.setPen(QColor(MUTED))
-        p.setFont(font(12))
-        p.drawText(QRect(r.x() + 20, cy + 34, r.width() - 40, 60), Qt.AlignHCenter | Qt.TextWordWrap,
-                   self.empty_text)
+        p.setFont(font(14))
+        r = self.viewport().rect()
+        p.drawText(r.adjusted(24, 0, -24, -r.height() // 5), Qt.AlignCenter | Qt.TextWordWrap, self.empty_text)
         p.end()
 
 
-def card_title(text: str):
-    from PySide6.QtWidgets import QLabel
-    lab = QLabel(text.upper())
-    lab.setObjectName("cardTitle")
-    return lab
-
-
-def soft_label_style(color: str, alpha: int = 34, border: Optional[str] = None) -> str:
-    s = f"background:{tint(color, alpha)}; color:{color};"
-    if border:
-        s += f" border:1px solid {tint(color, 70)};"
-    return s
+def fit_text(text: str, px: int, width: int, weight: Optional[QFont.Weight] = None) -> str:
+    """One line of text, cut with … if it's wider than width."""
+    fm = QFontMetrics(font(px, weight or QFont.Normal))
+    return fm.elidedText(" ".join(text.split()), Qt.ElideRight, width)

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from lba import winthumb
 from lba.ui import main_window as mw
+from lba.ui.live_view import LiveView
 
 
 class FakeThumb:
@@ -56,9 +57,9 @@ def test_pane_draws_chrome_and_steps_aside(tmp_path):
     app = _app()
     top = QWidget()
     top.resize(900, 600)
-    view = mw.LiveView()
+    view = LiveView()
     view.setParent(top)
-    view.setGeometry(20, 30, 800, 536)
+    view.setGeometry(20, 30, 800, 500)
     top.show()
     view.session = FakeSession()
     thumb = FakeThumb()
@@ -70,11 +71,11 @@ def test_pane_draws_chrome_and_steps_aside(tmp_path):
     assert view.direct and thumb.shown
     x, y, w, h = thumb.shown[-1]
     dpr = view.devicePixelRatioF()
-    assert (round(w / dpr), round(h / dpr)) == (800, 500)       # 1440x900 shape, under the tag strip
-    assert round(x / dpr) == 20 and round(y / dpr) == 30 + mw.STRIP
+    assert (round(w / dpr), round(h / dpr)) == (800, 500)       # 1440x900 shape, filling the pane
+    assert round(x / dpr) == 20 and round(y / dpr) == 30
 
     # Clicks land on the matching spot of the page.
-    e = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(400, mw.STRIP + 250), QPointF(0, 0),
+    e = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(400, 250), QPointF(0, 0),
                     Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
     view.mousePressEvent(e)
     assert view.session.moves[-1] == ("press", 0.5, 0.5)

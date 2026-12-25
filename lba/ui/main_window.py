@@ -1,4 +1,4 @@
-"""The app window: type a job, press Run, watch each step, get the answer."""
+"""The app window: the rail of pages, the status line, and everything the pages' buttons do."""
 
 import logging
 import os
@@ -10,26 +10,30 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QListWidgetItem, QMainWindow, QMenu,
+                               QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from ..about import APP_NAME, VERSION
 from ..browser import VIEW_H, VIEW_W, ZOOMS, BrowserSession
-from ..config import MODELS, OLLAMA_AGENT_NAME, OLLAMA_PULL_NAME, Config
-from ..paths import log_path, resource, runs_dir
+from ..config import Config
+from ..paths import log_path, runs_dir
 from ..runner import JobRunner, Step
-from .. import batch, quick_jobs, recorder, remote, winthumb
+from .. import batch, history, quick_jobs, recorder, winthumb
 from ..replayer import Replay
 from ..remote import RemoteError, RemoteServer
 from ..server import LlamaServer, ServerError
 from ..setup_steps import SetupError, everything_ready, gpu_info, run_all
-from . import keys, theme
+from . import theme
 from .answer_window import FINAL_NAME, AnswerWindow
+from .dialogs import AskDialog, FillDialog, RecordingDialog, WhereDialog
+from .drive_page import DrivePage
 from .guide import Guide, GuideStep
+from .history_page import HistoryPage
+from .jobs_page import JobsPage
+from .leads_page import LeadsPage
+from .settings_page import SettingsPage
 from .update_bar import UpdateBar
+from .widgets import Notice, Rail, one_line
 
 log = logging.getLogger(__name__)
 
@@ -45,13 +49,8 @@ def took_words(secs: float) -> str:
     h, m = divmod(m, 60)
     return f"{h} hr {m} min" if m else f"{h} hr"
 
-# Who drives the browser: (colour, words in the bar above it)
-DRIVER = {"idle": (theme.MUTED, "Your browser. Sign in to sites here once and the agent can use them."),
-          "agent": (theme.BLUE, "The agent is driving. Click the page or press Take control to step in."),
-          "you": (theme.GREEN, "You're driving. The agent waits. Press Hand back when you're done."),
-          "turn": (theme.AMBER, "Your turn: {why}. Do it in the browser below, then press Hand back.")}
 
-PILL = {"setup": (theme.AMBER, "Setting up"), "loading": (theme.AMBER, "Loading model"),
+PILL = {"setup": (theme.YELLOW, "Setting up"), "loading": (theme.YELLOW, "Loading model"),
         "ready": (theme.GREEN, "Ready"), "working": (theme.BLUE, "Working"),
         "error": (theme.RED, "Needs attention")}
 
@@ -76,716 +75,12 @@ class Bridge(QObject):
     recording_done = Signal(object)    # the list of steps, when you press Stop recording
 
 
-STRIP = 36                    # room above Chrome for the "who's driving" tag
-
-
-class LiveView(QWidget):
-    """The browser, painted to fit whatever room the window gives it, and clickable.
-    Your mouse and keys go to the page. It never asks for more room, so the window
-    can't grow by itself."""
-
-    def __init__(self):
-        super().__init__()
-        self.image: Optional[QImage] = None
-        self.message = "The browser opens here once setup is done"
-        self.live = False             # False while you're looking at an older step's picture
-        self.driver = "idle"
-        self.session: Optional[BrowserSession] = None
-        self.on_touch = lambda: None  # called when you click or type in the page
-        self.covered = lambda: False  # True while a guide bubble sits over the pane
-        self.on_zoom = lambda step: None   # Ctrl+scroll / Ctrl+plus/minus/0: +1, -1, 0 = 100%
-        self._img_rect = QRect()
-        self._last_move = 0.0
-        self.thumb: Optional[winthumb.Thumbnail] = None    # Chrome itself, drawn by Windows
-        self._thumb_timer = QTimer(self)
-        self._thumb_timer.setInterval(400)
-        self._thumb_timer.timeout.connect(self._refresh_thumb)
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.setMinimumSize(320, 200)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setMouseTracking(True)
-
-    # ---- Chrome itself in the pane (Windows) ----
-
-    def attach_thumb(self, thumb: "winthumb.Thumbnail") -> None:
-        self.detach_thumb()
-        self.thumb = thumb
-        self._thumb_timer.start()
-        self.update()
-
-    def detach_thumb(self) -> None:
-        if self.thumb:
-            self.thumb.close()
-        self.thumb = None
-        self._thumb_timer.stop()
-        self.update()
-
-    @property
-    def direct(self) -> bool:
-        """True while the pane shows Chrome itself rather than a picture."""
-        return bool(self.thumb and self.thumb.ok and self.live and self.thumb.size[0]
-                    and not self.covered())
-
-    def _refresh_thumb(self):
-        if self.thumb:
-            self.thumb.refresh_source()
-            self.update()      # also catches a guide bubble opening or closing over the pane
-
-    def moveEvent(self, e):
-        self.update()          # the pane moved inside the window: move Chrome with it
-        super().moveEvent(e)
-
-    def hideEvent(self, e):
-        if self.thumb:
-            self.thumb.hide()
-        super().hideEvent(e)
-
-    def _paint_direct(self, p: QPainter, r: QRect) -> None:
-        """Windows draws Chrome on top of this spot, so the tag goes in a strip above it."""
-        self._paint_tag(p, 12, (STRIP - 24) // 2)
-        sw, sh = self.thumb.size
-        x, y, w, h = winthumb.fit(sw, sh, r.width(), r.height() - STRIP)
-        y += STRIP
-        self._img_rect = QRect(x, y, w, h)
-        at = self.mapTo(self.window(), QPoint(x, y))
-        dpr = self.devicePixelRatioF()
-        self.thumb.show(round(at.x() * dpr), round(at.y() * dpr), round(w * dpr), round(h * dpr))
-
-    def show_bytes(self, data: bytes, live: bool) -> None:
-        if live and self.thumb and self.thumb.ok and self.thumb.size[0]:
-            if not self.live:
-                self.live = True
-                self.update()
-            return             # Windows is already drawing Chrome itself here
-        img = QImage.fromData(data)
-        if not img.isNull():
-            self.image, self.live = img, live
-            self.update()
-
-    def show_file(self, path: str) -> None:
-        img = QImage(path)
-        if not img.isNull():
-            self.image, self.live = img, False
-            self.update()
-
-    def show_message(self, text: str) -> None:
-        self.image, self.message, self.live = None, text, False
-        self.update()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = self.rect()
-        frame = QPainterPath()
-        frame.addRoundedRect(r.adjusted(0, 0, -1, -1), 12, 12)
-        p.setClipPath(frame)
-        p.fillRect(r, QColor("#0E1117"))
-        if self.direct:
-            self._paint_direct(p, r)
-            return
-        if self.thumb:
-            self.thumb.hide()
-        if self.image is None:
-            self._img_rect = QRect()
-            p.setPen(QColor(theme.MUTED))
-            p.setFont(theme.font(13))
-            p.drawText(r.adjusted(30, 0, -30, 0), Qt.AlignCenter | Qt.TextWordWrap, self.message)
-            return
-        img = self.image.scaled(r.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        x, y = (r.width() - img.width()) // 2, (r.height() - img.height()) // 2
-        self._img_rect = QRect(x, y, img.width(), img.height())
-        p.drawImage(x, y, img)
-        self._paint_tag(p, x + 12, y + 12)
-
-    def _tag(self):
-        if not self.live:
-            return "STEP PICTURE", QColor(theme.FAINT)
-        if self.driver == "agent":
-            return "AGENT DRIVING", QColor(theme.ACCENT)
-        if self.driver == "you":
-            return "YOU'RE DRIVING", QColor("#10B981")
-        return "YOUR BROWSER", QColor("#3A4152")
-
-    def _paint_tag(self, p: QPainter, x: int, y: int) -> None:
-        tag, color = self._tag()
-        p.setFont(theme.font(10, QFont.Bold))
-        w = p.fontMetrics().horizontalAdvance(tag) + 30
-        pill = QRect(x, y, w, 24)
-        p.setPen(Qt.NoPen)
-        color.setAlpha(235)
-        p.setBrush(color)
-        p.drawRoundedRect(pill, 12, 12)
-        p.setBrush(QColor("white"))
-        p.drawEllipse(pill.x() + 10, pill.y() + 9, 6, 6)
-        p.setPen(QColor("white"))
-        p.drawText(pill.adjusted(14, 0, 0, 0), Qt.AlignCenter, tag)
-
-    # ---- your mouse and keys go to the page ----
-
-    def _spot(self, pos):
-        r = self._img_rect
-        if r.isEmpty() or not self.live or self.session is None:
-            return None
-        u, v = (pos.x() - r.x()) / r.width(), (pos.y() - r.y()) / r.height()
-        if not (0 <= u <= 1 and 0 <= v <= 1):
-            return None
-        return u, v
-
-    @staticmethod
-    def _button(b) -> str:
-        return {Qt.LeftButton: "left", Qt.RightButton: "right", Qt.MiddleButton: "middle"}.get(b, "none")
-
-    def _mouse(self, kind, e, clicks=1):
-        spot = self._spot(e.position())
-        if spot is None:
-            return False
-        if kind == "press":
-            self.setFocus()
-            self.on_touch()
-        self.session.mouse(kind, spot[0], spot[1], self._button(e.button()), clicks,
-                           keys.modifiers(e.modifiers()))
-        return True
-
-    def mousePressEvent(self, e):
-        if not self._mouse("press", e):
-            super().mousePressEvent(e)
-
-    def mouseDoubleClickEvent(self, e):
-        if not self._mouse("press", e, clicks=2):
-            super().mouseDoubleClickEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if not self._mouse("release", e, clicks=1):
-            super().mouseReleaseEvent(e)
-
-    def mouseMoveEvent(self, e):
-        now = time.monotonic()
-        if e.buttons() == Qt.NoButton and now - self._last_move < 0.016:
-            return
-        self._last_move = now
-        self._mouse("move", e)
-
-    def wheelEvent(self, e):
-        if e.modifiers() & Qt.ControlModifier:      # Ctrl+scroll zooms, like in Chrome
-            dy = e.angleDelta().y()
-            if dy:
-                self.on_zoom(1 if dy > 0 else -1)
-            return
-        spot = self._spot(e.position())
-        if spot is None:
-            return
-        self.on_touch()
-        d = e.angleDelta()
-        self.session.wheel(spot[0], spot[1], -d.x(), -d.y())
-
-    def keyPressEvent(self, e):
-        if e.modifiers() & Qt.ControlModifier:
-            step = {Qt.Key_Plus: 1, Qt.Key_Equal: 1, Qt.Key_Minus: -1, Qt.Key_0: 0}.get(e.key())
-            if step is not None:
-                self.on_zoom(step)
-                return
-        if not self.live or self.session is None:
-            return super().keyPressEvent(e)
-        out = keys.translate(e)
-        if out is None:
-            return
-        self.on_touch()
-        kind, data = out
-        if kind == "text":
-            self.session.type_text(data)
-        else:
-            self.session.key(data)
-
-    def focusNextPrevChild(self, _next):
-        return False          # Tab goes to the page, not to the app's next box
-
-
-class AskDialog(QDialog):
-    """Fara stops before anything you can't undo and asks. This is that question."""
-
-    def __init__(self, parent, question: str):
-        super().__init__(parent)
-        self.setWindowTitle("The agent needs your OK")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(10)
-        q = QLabel(question)
-        q.setWordWrap(True)
-        q.setStyleSheet("font-size:16px;font-weight:600")
-        lay.addWidget(q)
-        lay.addWidget(QLabel("Tell it what to do (or just press Go ahead):"))
-        self.reply = QLineEdit()
-        lay.addWidget(self.reply)
-        row = QHBoxLayout()
-        stop = QPushButton("Stop the job")
-        go = QPushButton("Go ahead")
-        go.setObjectName("primary")
-        stop.clicked.connect(self.reject)
-        go.clicked.connect(self.accept)
-        row.addWidget(stop)
-        row.addStretch()
-        row.addWidget(go)
-        lay.addLayout(row)
-        self.resize(480, 200)
-
-    def answer(self) -> str:
-        if self.exec() != QDialog.Accepted:
-            return ""
-        return self.reply.text().strip() or "Yes, go ahead."
-
-
-class FillDialog(QDialog):
-    """Asks for a quick job's blanks, with the starting answers already in."""
-
-    def __init__(self, parent, job: quick_jobs.QuickJob):
-        super().__init__(parent)
-        self.job = job
-        self.setWindowTitle(job.title)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(10)
-        head = QLabel(job.title)
-        head.setStyleSheet("font-size:16px;font-weight:600")
-        tip = QLabel(job.tip)
-        tip.setWordWrap(True)
-        tip.setStyleSheet(f"color:{theme.MUTED}")
-        lay.addWidget(head)
-        lay.addWidget(tip)
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.boxes = {}
-        for b in job.blanks:
-            if b.choices:
-                pick = QComboBox()
-                pick.setEditable(True)            # a list to pick from, or type your own
-                pick.addItems(b.choices)
-                pick.setMaxVisibleItems(15)
-                pick.setCurrentText(b.default)
-                box = pick.lineEdit()
-                field = pick
-            else:
-                box = field = QLineEdit(b.default)
-            box.setPlaceholderText(b.hint)
-            box.textChanged.connect(self._check)
-            form.addRow(b.question, field)
-            self.boxes[b.name] = box
-        lay.addLayout(form)
-        row = QHBoxLayout()
-        cancel = QPushButton("Cancel")
-        self.go = QPushButton("Run it")
-        self.go.setObjectName("primary")
-        self.go.setDefault(True)
-        cancel.clicked.connect(self.reject)
-        self.go.clicked.connect(self.accept)
-        row.addStretch()
-        row.addWidget(cancel)
-        row.addWidget(self.go)
-        lay.addLayout(row)
-        self._check()
-        self.resize(460, 0)
-        first_empty = next((x for x in self.boxes.values() if not x.text()), None)
-        (first_empty or next(iter(self.boxes.values()))).setFocus()
-
-    def answers(self) -> dict:
-        return {name: box.text() for name, box in self.boxes.items()}
-
-    def _check(self):
-        self.go.setEnabled(all(box.text().strip() for box in self.boxes.values()))
-
-
-class BatchDialog(QDialog):
-    """Leads batch: a trade, the suburbs to cover and how many per suburb. Runs hands-off."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setWindowTitle("Leads batch")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(10)
-        head = QLabel("Leads batch")
-        head.setStyleSheet("font-size:16px;font-weight:600")
-        tip = QLabel("Runs a short leads job for each suburb you tick, one after another, and saves "
-                     "every business with no website into one spreadsheet. Nobody is listed twice.")
-        tip.setWordWrap(True)
-        tip.setStyleSheet(f"color:{theme.MUTED}")
-        lay.addWidget(head)
-        lay.addWidget(tip)
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.trade = QComboBox()
-        self.trade.setEditable(True)
-        self.trade.addItems(quick_jobs.TRADES)
-        self.trade.setMaxVisibleItems(15)
-        self.trade.setCurrentText("plumbers")
-        self.trade.lineEdit().textChanged.connect(self._check)
-        self.count = QComboBox()
-        self.count.addItems(["3", "5", "10"])
-        self.count.setCurrentText("5")
-        form.addRow("What kind of business?", self.trade)
-        form.addRow("How many per suburb?", self.count)
-        lay.addLayout(form)
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Suburbs"))
-        top.addStretch()
-        for label, on in (("Tick all", True), ("Untick all", False)):
-            b = QPushButton(label)
-            b.setObjectName("ghost")
-            b.setStyleSheet("padding:2px 10px; font-size:12px;")
-            b.clicked.connect(lambda _=False, v=on: self._tick_all(v))
-            top.addWidget(b)
-        lay.addLayout(top)
-        self.places = QListWidget()
-        for name in quick_jobs.SUBURBS[1:]:              # every suburb, not "Gold Coast" itself
-            item = QListWidgetItem(name)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked)
-            self.places.addItem(item)
-        self.places.setFixedHeight(210)
-        self.places.itemChanged.connect(self._check)
-        lay.addWidget(self.places)
-        self.where = QLabel(f"Saved to {batch.LeadsSheet('plumbers').path.parent}")
-        self.where.setWordWrap(True)
-        self.where.setStyleSheet(f"color:{theme.FAINT}; font-size:12px;")
-        lay.addWidget(self.where)
-        row = QHBoxLayout()
-        cancel = QPushButton("Cancel")
-        self.go = QPushButton("Start batch")
-        self.go.setObjectName("primary")
-        self.go.setDefault(True)
-        cancel.clicked.connect(self.reject)
-        self.go.clicked.connect(self.accept)
-        row.addStretch()
-        row.addWidget(cancel)
-        row.addWidget(self.go)
-        lay.addLayout(row)
-        self.setMinimumWidth(460)
-        self._check()
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.resize(self.width(), max(self.height(), self.sizeHint().height()))
-
-    def _tick_all(self, on: bool):
-        for i in range(self.places.count()):
-            self.places.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
-
-    def suburbs(self) -> list:
-        return [self.places.item(i).text() for i in range(self.places.count())
-                if self.places.item(i).checkState() == Qt.Checked]
-
-    def _check(self, *_):
-        n = len(self.suburbs())
-        self.go.setEnabled(bool(self.trade.currentText().strip()) and n > 0)
-        self.go.setText(f"Start batch ({n} suburbs)")
-
-    def make(self) -> "batch.Batch":
-        return batch.Batch(self.trade.currentText().strip(), self.suburbs(), self.count.currentText())
-
-
-class RecordingDialog(QDialog):
-    """After recording: name it, tap typed words to make fill-ins, and save."""
-
-    def __init__(self, parent, acts: list):
-        super().__init__(parent)
-        self.rec = recorder.Recording("Maps leads" if recorder.is_maps(acts) else "My recording", acts)
-        self.setWindowTitle("Save your recording")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 18)
-        lay.setSpacing(10)
-        head = QLabel(f"I wrote down {len(acts)} steps")
-        head.setStyleSheet("font-size:16px;font-weight:600")
-        lay.addWidget(head)
-        self.steps = QListWidget()
-        self.steps.setFixedHeight(150)
-        lay.addWidget(self.steps)
-        lay.addWidget(QLabel("Tap a word you typed to make it a fill-in, so each run can use a different one:"))
-        self.chip_row = QHBoxLayout()
-        self.chip_row.setSpacing(6)
-        self.chips = {}
-        phrases = recorder.typed_phrases(acts)
-        for phrase in phrases:
-            chip = QPushButton(phrase)
-            chip.setCheckable(True)
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.setStyleSheet(f"QPushButton {{ border-radius:13px; padding:3px 12px; }}"
-                               f"QPushButton:checked {{ background:{theme.ACCENT}; color:white;"
-                               f" border-color:{theme.ACCENT}; }}")
-            chip.toggled.connect(lambda on, p=phrase: self._tap(p, on))
-            self.chip_row.addWidget(chip)
-            self.chips[phrase] = chip
-        if not phrases:
-            none = QLabel("You didn't type anything, so there's nothing to swap. It will replay as is.")
-            none.setStyleSheet(f"color:{theme.MUTED}")
-            self.chip_row.addWidget(none)
-        self.chip_row.addStretch()
-        lay.addLayout(self.chip_row)
-        self.blank_note = QLabel()
-        self.blank_note.setStyleSheet(f"color:{theme.MUTED}")
-        self.blank_note.setWordWrap(True)
-        lay.addWidget(self.blank_note)
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.name = QLineEdit(self.rec.title)
-        self.name.textChanged.connect(self._check)
-        self.question = QLineEdit(recorder.MAPS_QUESTION if recorder.is_maps(acts) else "")
-        self.question.setCursorPosition(0)
-        self.question.setPlaceholderText("Optional: a question to ask of the last page")
-        self.question.setToolTip("After the steps, the model reads the last page once and answers this.\n"
-                                 "Leave it empty and the replay just does the steps.")
-        form.addRow("Name", self.name)
-        form.addRow("Then ask", self.question)
-        lay.addLayout(form)
-        row = QHBoxLayout()
-        drop = QPushButton("Throw away")
-        self.save_btn = QPushButton("Save recording")
-        self.save_btn.setObjectName("primary")
-        self.save_btn.setDefault(True)
-        drop.clicked.connect(self.reject)
-        self.save_btn.clicked.connect(self.accept)
-        row.addStretch()
-        row.addWidget(drop)
-        row.addWidget(self.save_btn)
-        lay.addLayout(row)
-        self.setMinimumWidth(520)
-        self._show()
-        # A known trade or suburb is almost always what he'll want to swap: tap it for him.
-        for phrase, chip in self.chips.items():
-            if recorder.guess_blank(phrase, set())[0] in ("business", "area"):
-                chip.setChecked(True)
-
-    def _tap(self, phrase: str, on: bool):
-        if on:
-            taken = {b.name for b in self.rec.blanks}
-            name, question, choices = recorder.guess_blank(phrase, taken)
-            if not self.rec.make_blank(phrase, name, question, choices):
-                self.chips[phrase].blockSignals(True)
-                self.chips[phrase].setChecked(False)
-                self.chips[phrase].blockSignals(False)
-        else:
-            b = next((x for x in self.rec.blanks if x.default == phrase), None)
-            if b:
-                self.rec.drop_blank(b.name)
-        self._show()
-
-    def _show(self):
-        self.steps.clear()
-        for i, a in enumerate(self.rec.acts, 1):
-            self.steps.addItem(f"{i}. {a.words(self.rec.defaults())}")
-        if self.rec.blanks:
-            self.blank_note.setText("Each run will ask for: " + ", ".join(
-                f"{b.question.rstrip('?')} (was “{b.default}”)" for b in self.rec.blanks))
-        else:
-            self.blank_note.setText("")
-        self._check()
-
-    def _check(self, *_):
-        self.save_btn.setEnabled(bool(self.name.text().strip()) and bool(self.rec.acts))
-
-    def result_recording(self) -> recorder.Recording:
-        self.rec.title = self.name.text().strip()
-        self.rec.question = self.question.text().strip()
-        return self.rec
-
-
 def recording_job(rec: recorder.Recording) -> quick_jobs.QuickJob:
     """A recording's fill-ins, as a quick job, so the usual fill-in pop-up can ask for them."""
     blanks = tuple(quick_jobs.Blank(b.name, b.question, b.default, "several? split them with commas",
                                     tuple(b.choices)) for b in rec.blanks)
     return quick_jobs.QuickJob(rec.title, "", f"Replays your recording, {len(rec.acts)} steps, "
                                "without the model. Put several, split by commas, to run it for each.", blanks)
-
-
-def check_address(address: str) -> tuple[bool, str]:
-    """Quick look at the other PC: is it there, what is it running, does it have Fara."""
-    QGuiApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
-    try:
-        base = remote.normalize(address)
-        kind = remote.detect(base)
-        models = remote.list_models(base, kind)
-        if kind == "ollama":
-            have = [m for m in models if "fara" in m.lower()]
-            head = f"Found Ollama {remote.ollama_version(base)} at {remote.short(base)}."
-            if any(m.startswith(OLLAMA_AGENT_NAME) for m in have):
-                return True, head + " It already has fara-agent set up."
-            if have:
-                return True, head + " It has Fara; the app sets up fara-agent when it starts."
-            return True, head + " Fara isn't on it yet; the app will download it there (about 8 GB)."
-        return True, (f"Found a llama.cpp server at {remote.short(base)} running "
-                      f"{', '.join(models) or 'no model'}.")
-    except RemoteError as e:
-        return False, str(e)
-    finally:
-        QGuiApplication.restoreOverrideCursor()
-
-
-class AddressRow(QWidget):
-    """Address box, a Check button and the result under it."""
-
-    def __init__(self, address: str):
-        super().__init__()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        self.edit = QLineEdit(address)
-        self.edit.setPlaceholderText("e.g. 10.0.0.20  (Ollama's port 11434 is added for you)")
-        check = QPushButton("Check")
-        check.clicked.connect(self.check)
-        row.addWidget(self.edit, 1)
-        row.addWidget(check)
-        lay.addLayout(row)
-        self.result = QLabel("")
-        self.result.setWordWrap(True)
-        self.result.hide()
-        lay.addWidget(self.result)
-        self.ok = False
-
-    def text(self) -> str:
-        return self.edit.text().strip()
-
-    def check(self) -> bool:
-        self.ok, msg = check_address(self.text())
-        self.result.setStyleSheet(f"color:{theme.GREEN if self.ok else theme.RED}; background:transparent")
-        self.result.setText(msg)
-        self.result.show()
-        return self.ok
-
-
-class WhereDialog(QDialog):
-    """First run: where does the model run? One tap, plus the address if it's another PC."""
-
-    def __init__(self, parent, cfg: Config):
-        super().__init__(parent)
-        self.cfg = cfg
-        self.setWindowTitle("Where does the model run?")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 20, 22, 20)
-        lay.setSpacing(12)
-        head = QLabel("Where does the AI model run?")
-        head.setStyleSheet("font-size:18px;font-weight:600")
-        lay.addWidget(head)
-        self.here = QPushButton("On this PC\nDownloads the model here (about 9 GB). Needs an NVIDIA card.")
-        self.there = QPushButton("On another PC on my network\nUses that PC's Ollama. This PC only runs "
-                                 "the agent's browser.")
-        for b in (self.here, self.there):
-            b.setObjectName("choice")
-            b.setCheckable(True)
-            b.setAutoExclusive(True)
-            lay.addWidget(b)
-        self.address = AddressRow(cfg.server_address)
-        self.address.hide()
-        lay.addWidget(self.address)
-        self.there.toggled.connect(self.address.setVisible)
-        if cfg.server_mode == "remote":
-            self.there.setChecked(True)
-        else:
-            self.here.setChecked(True)
-        go = QPushButton("Continue")
-        go.setObjectName("primary")
-        go.clicked.connect(self._go)
-        lay.addWidget(go)
-        self.resize(540, 300)
-
-    def _go(self):
-        if self.there.isChecked():
-            if not self.address.check():
-                return
-            self.cfg.server_mode = "remote"
-            self.cfg.server_address = self.address.text()
-        else:
-            self.cfg.server_mode = "local"
-        self.cfg.save()
-        self.accept()
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, parent, cfg: Config):
-        super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.setMinimumWidth(600)
-        self.cfg = cfg
-        form = QFormLayout(self)
-        form.setContentsMargins(22, 20, 22, 18)
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(12)
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.form = form
-        self.where = QComboBox()
-        self.where.addItem("This PC", "local")
-        self.where.addItem("Another PC on my network", "remote")
-        self.where.setCurrentIndex(1 if cfg.server_mode == "remote" else 0)
-        self.address = AddressRow(cfg.server_address)
-        self.remote_model = QLineEdit(cfg.remote_model)
-        self.remote_model.setToolTip("The Ollama name the app pulls on the other PC. "
-                                     f"Default: {OLLAMA_PULL_NAME}")
-        self.share = QCheckBox("Share this PC's model on my network (so a laptop can use it)")
-        self.share.setChecked(cfg.share_on_network)
-        self.model = QComboBox()
-        for key, m in MODELS.items():
-            self.model.addItem(f"{m.label}  ({m.size_gb:.1f} GB download)", key)
-        self.model.setCurrentIndex(list(MODELS).index(cfg.model) if cfg.model in MODELS else 0)
-        self.cap = QDoubleSpinBox()
-        self.cap.setRange(4, 48)
-        self.cap.setSuffix(" GB")
-        self.cap.setValue(cfg.vram_cap_gb)
-        self.browser_window = QCheckBox("Also show the browser in its own window, as well as in the app")
-        self.browser_window.setChecked(cfg.browser_window)
-        self.direct_view = QCheckBox("Show Chrome itself in the pane (no lag; untick to use a live picture)")
-        self.direct_view.setChecked(cfg.direct_view)
-        self.start_page = QLineEdit(cfg.start_page)
-        form.addRow("Model runs on", self.where)
-        form.addRow("Address of that PC", self.address)
-        form.addRow("Ollama model", self.remote_model)
-        form.addRow("Model", self.model)
-        form.addRow("Keep the model under", self.cap)
-        form.addRow("", self.share)
-        form.addRow("", self.browser_window)
-        form.addRow("", self.direct_view)
-        form.addRow("Start page", self.start_page)
-        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        btns.button(QDialogButtonBox.Save).setObjectName("primary")
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
-        form.addRow(btns)
-        self.where.currentIndexChanged.connect(self._toggle)
-        self._toggle()
-
-    def _toggle(self):
-        far = self.where.currentData() == "remote"
-        for w in (self.address, self.remote_model):
-            self.form.setRowVisible(w, far)
-        for w in (self.model, self.cap, self.share):
-            self.form.setRowVisible(w, not far)
-        self.adjustSize()
-
-    def accept(self):
-        if self.where.currentData() == "remote" and not self.address.check():
-            return
-        super().accept()
-
-    def apply(self) -> bool:
-        """Saves; returns True if the model needs restarting. (self.browser_changed says
-        whether the browser needs reopening.)"""
-        self.browser_changed = (self.browser_window.isChecked() != self.cfg.browser_window
-                                or self.direct_view.isChecked() != self.cfg.direct_view
-                                or (self.start_page.text().strip() or "https://www.bing.com/") != self.cfg.start_page)
-        new_model = self.model.currentData()
-        new_where = self.where.currentData()
-        restart = (new_model != self.cfg.model or self.cap.value() != self.cfg.vram_cap_gb
-                   or new_where != self.cfg.server_mode or self.address.text() != self.cfg.server_address
-                   or self.remote_model.text().strip() != self.cfg.remote_model
-                   or self.share.isChecked() != self.cfg.share_on_network)
-        self.cfg.server_mode = new_where
-        self.cfg.server_address = self.address.text()
-        self.cfg.remote_model = self.remote_model.text().strip() or OLLAMA_PULL_NAME
-        self.cfg.share_on_network = self.share.isChecked()
-        self.cfg.model = new_model
-        self.cfg.vram_cap_gb = self.cap.value()
-        self.cfg.browser_window = self.browser_window.isChecked()
-        self.cfg.direct_view = self.direct_view.isChecked()
-        self.cfg.start_page = self.start_page.text().strip() or "https://www.bing.com/"
-        self.cfg.save()
-        return restart
 
 
 class MainWindow(QMainWindow):
@@ -807,17 +102,26 @@ class MainWindow(QMainWindow):
         self._job_started = 0.0
         self._last_frame: Optional[bytes] = None
         self._step_pics: list[tuple[str, Optional[str]]] = []
+        self._replaying = ""                  # the recording being replayed, if any
+        self._settings_wait = None            # settings saved while a job ran: (model changed, browser changed)
         self.answer_window: Optional[AnswerWindow] = None
         self.batch: Optional[batch.Batch] = None
+        self.recording = False
+        self.looking = False                  # True while you look at an older step's picture
+        self._look_at = ("", "")              # which step that is, and what it did
+        self.browser: Optional[BrowserSession] = None
+        self.who, self.why = "idle", ""
+        self.quick_chips = []
 
         self.setWindowTitle(f"{APP_NAME}  ·  {VERSION}")
-        self.resize(1320, 840)
-        theme.load_fonts()
-        QApplication.setFont(theme.font(13))
+        self.setMinimumSize(1060, 620)
+        self.resize(1400, 860)
+        theme.apply(QApplication.instance())
         self.setStyleSheet(theme.stylesheet())
         self._build()
         self._wire()
-        self.guide = Guide(self, self._guide_steps(), self.cfg.guide_done, self.cfg.save)
+        self.guide = Guide(self, self._guide_steps(), self.cfg.guide_done, self.cfg.save,
+                           page=lambda: self.page, avoid=self._pane_rect)
         QTimer.singleShot(200, self.begin)
 
     def _make_server(self):
@@ -829,218 +133,83 @@ class MainWindow(QMainWindow):
 
     # ---------- layout ----------
 
-    @staticmethod
-    def _card(spacing: int = 10, margins=(16, 14, 16, 16)):
-        f = QFrame()
-        f.setObjectName("card")
-        lay = QVBoxLayout(f)
-        lay.setContentsMargins(*margins)
-        lay.setSpacing(spacing)
-        return f, lay
-
     def _build(self):
         root = QWidget()
-        lay = QVBoxLayout(root)
-        lay.setContentsMargins(18, 14, 18, 18)
-        lay.setSpacing(12)
-
-        # Top bar: name, state, where the model is, guide and settings.
-        top = QHBoxLayout()
-        top.setSpacing(10)
-        logo = QLabel()
-        logo.setPixmap(QPixmap(str(resource("icon.png"))).scaled(26, 26, Qt.KeepAspectRatio,
-                                                                  Qt.SmoothTransformation))
-        logo.setStyleSheet("background:transparent")
-        brand = QLabel(APP_NAME)
-        brand.setObjectName("brand")
-        ver = QLabel(VERSION.split(" ")[0])
-        ver.setObjectName("version")
-        self.pill = QLabel()
-        self.pill.setObjectName("pill")
-        self.status = QLabel("Starting")
-        self.status.setObjectName("muted")
-        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long text never widens the window
-        self.gpu = QLabel()
-        self.gpu.setObjectName("chip")
-        self.gpu.hide()                # shows once there's something to say
-        guide_btn = QPushButton()
-        guide_btn.setObjectName("icon")
-        guide_btn.setIcon(theme.icon("help", theme.MUTED))
-        guide_btn.setToolTip("Show the guide again")
-        guide_btn.clicked.connect(lambda: self.guide.restart())
-        settings = QPushButton("  Settings")
-        settings.setIcon(theme.icon("gear", theme.TEXT, 16))
-        settings.clicked.connect(self.open_settings)
-        top.addWidget(logo)
-        top.addWidget(brand)
-        top.addWidget(ver)
-        self.update_btn = QPushButton("Check for updates")
-        self.update_btn.setObjectName("ghost")
-        self.update_btn.setToolTip("Looks on GitHub for a newer version")
+        root.setObjectName("pages")
+        lay = QHBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.rail = Rail()
+        self.rail.picked.connect(self.go)
+        self.rail.guide_btn.clicked.connect(lambda: self.guide.restart())
+        self.update_btn = self.rail.update_btn
         self.update_btn.clicked.connect(lambda: self.update_bar.check())
-        top.addWidget(self.update_btn)
-        top.addSpacing(14)
-        top.addWidget(self.pill)
-        top.addWidget(self.status, 1)
-        top.addWidget(self.gpu)
-        top.addWidget(guide_btn)
-        top.addWidget(settings)
-        lay.addLayout(top)
+        lay.addWidget(self.rail)
 
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        lay.addLayout(right, 1)
+        body = QVBoxLayout()
+        body.setContentsMargins(14, 12, 14, 12)
+        body.setSpacing(10)
         self.update_bar = UpdateBar(self, lambda: self.state == "working" or self.recording or self.batch is not None)
-        lay.addWidget(self.update_bar)
+        body.addWidget(self.update_bar)
+        self.notice = Notice()
+        body.addWidget(self.notice)
 
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setTextVisible(False)
-        self.progress.hide()
-        lay.addWidget(self.progress)
+        self.drive = d = DrivePage()
+        self.jobs = JobsPage({"record": self.record_from_jobs, "quick": self.use_quick_job, "run": self._run_text,
+                              "edit": self.edit_job, "delete": self._ask_delete_job, "replay": self.use_recording,
+                              "delete_recording": self._ask_delete_recording})
+        self.leads = LeadsPage(self.start_batch, self.stop_job, lambda: self.go("drive"), _open)
+        self.history = HistoryPage(self.run_again, self.can_run_again)
+        self.settings = SettingsPage(self.cfg, self._settings_saved, _open)
+        self.pages = {"drive": d, "jobs": self.jobs, "leads": self.leads, "history": self.history,
+                      "settings": self.settings}
+        self.stack = QStackedWidget()
+        for page in self.pages.values():
+            self.stack.addWidget(page)
+        body.addWidget(self.stack, 1)
+        right.addLayout(body, 1)
 
-        # The job box, with Run and Stop beside it.
-        job_card, jl = self._card(margins=(14, 10, 12, 10))
-        job_row = QHBoxLayout()
-        job_row.setSpacing(12)
-        self.job = QPlainTextEdit()
-        self.job.setObjectName("bare")
-        self.job.setPlaceholderText("Type a job for the agent, e.g. Go to bom.gov.au and tell me tomorrow's Gold Coast forecast")
-        self.job.setFixedHeight(62)
-        btns = QVBoxLayout()
-        btns.setSpacing(6)
-        self.run_btn = QPushButton("  Run job")
-        self.run_btn.setObjectName("primary")
-        self.run_btn.setIcon(theme.icon("play", "#FFFFFF", 14))
-        self.run_btn.setMinimumWidth(140)
-        self.stop_btn = QPushButton("  Stop")
-        self.stop_btn.setObjectName("ghost")
-        self.stop_btn.setIcon(theme.icon("stop", theme.MUTED, 12))
-        self.stop_btn.setEnabled(False)
-        btns.addWidget(self.run_btn)
-        btns.addWidget(self.stop_btn)
-        job_row.addWidget(self.job, 1)
-        job_row.addLayout(btns)
-        jl.addLayout(job_row)
-        self.quick_row = QHBoxLayout()
-        self.quick_row.setSpacing(6)
-        jl.addLayout(self.quick_row)
-        self._build_quick_jobs()
-        lay.addWidget(job_card)
+        # The line along the bottom: how the agent is, what it's doing, and where its model runs.
+        foot = QFrame()
+        foot.setObjectName("foot")
+        foot.setFixedHeight(36)
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(14, 0, 14, 0)
+        fl.setSpacing(12)
+        self.pill = theme.label("", "pill")
+        self.status = one_line(theme.label("Starting"))       # long text never widens the window
+        self.retry_btn = QPushButton("Try again")
+        self.retry_btn.setObjectName("small")
+        self.retry_btn.clicked.connect(self.begin)
+        self.retry_btn.hide()
+        self.gpu = theme.label("")
+        self.gpu.hide()                # shows once there's something to say
+        fl.addWidget(self.pill)
+        fl.addWidget(self.status, 1)
+        fl.addWidget(self.retry_btn)
+        fl.addWidget(self.gpu)
+        right.addWidget(foot)
 
-        # Left: the browser. Right: the steps.
-        split = QSplitter(Qt.Horizontal)
-        split.setChildrenCollapsible(False)
-        pane, pl = self._card(spacing=10, margins=(12, 12, 12, 12))
-        pane.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        nav = QHBoxLayout()
-        nav.setSpacing(4)
-        self.back_btn, self.fwd_btn, self.reload_btn = QPushButton(), QPushButton(), QPushButton()
-        for b, name, tip in ((self.back_btn, "back", "Back"), (self.fwd_btn, "forward", "Forward"),
-                             (self.reload_btn, "reload", "Reload")):
-            b.setObjectName("icon")
-            b.setIcon(theme.icon(name, theme.MUTED))
-            b.setToolTip(tip)
-            nav.addWidget(b)
-        nav.addSpacing(6)
-        self.address = QLineEdit()
-        self.address.setObjectName("addressBar")
-        self.address.setPlaceholderText("Type an address or a search and press Enter")
-        self.address.addAction(theme.icon("search", theme.FAINT, 16), QLineEdit.LeadingPosition)
-        self.address.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        nav.addWidget(self.address, 1)
-        nav.addSpacing(6)
-        self.zoom_out_btn, self.zoom_btn, self.zoom_in_btn = QPushButton("−"), QPushButton(), QPushButton("+")
-        for b, tip in ((self.zoom_out_btn, "Zoom out (Ctrl+minus or Ctrl+scroll)"),
-                       (self.zoom_btn, "Back to 100% (Ctrl+0)"),
-                       (self.zoom_in_btn, "Zoom in (Ctrl+plus or Ctrl+scroll)")):
-            b.setObjectName("icon")
-            b.setToolTip(tip)
-            nav.addWidget(b)
-        self.zoom_out_btn.setStyleSheet("font-size:18px; font-weight:600;")
-        self.zoom_in_btn.setStyleSheet("font-size:18px; font-weight:600;")
-        self.zoom_btn.setMinimumWidth(52)
-        self.zoom_out_btn.clicked.connect(lambda: self.zoom_step(-1))
-        self.zoom_in_btn.clicked.connect(lambda: self.zoom_step(1))
-        self.zoom_btn.clicked.connect(lambda: self.zoom_step(0))
-        self._show_zoom()
-        nav.addSpacing(6)
-        self.record_btn = QPushButton("\u25CF  Record")
-        self.record_btn.setToolTip("Teach by showing: do a job yourself in the browser and I'll write down\n"
-                                   "each click, typing and scroll, so it can be replayed without the model")
-        self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
-        self.record_btn.setEnabled(False)
-        nav.addWidget(self.record_btn)
-        self.recording = False
-        pl.addLayout(nav)
-        drv = QHBoxLayout()
-        drv.setSpacing(10)
-        self.driver_bar = QLabel()
-        self.driver_bar.setObjectName("driver")
-        self.driver_bar.setWordWrap(True)
-        self.driver_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.control_btn = QPushButton("Take control")
-        self.control_btn.setObjectName("primary")
-        self.control_btn.hide()
-        drv.addWidget(self.driver_bar, 1)
-        drv.addWidget(self.control_btn)
-        pl.addLayout(drv)
-        self.shot = LiveView()
+        # The Drive page's parts, by the names the rest of this file uses.
+        self.shot, self.driver_bar, self.frame = d.shot, d.sign, d.frame
+        self.control_btn, self.live_btn, self.record_btn = d.control_btn, d.live_btn, d.record_btn
+        self.back_btn, self.fwd_btn, self.reload_btn, self.address = d.back_btn, d.fwd_btn, d.reload_btn, d.address
+        self.zoom_out_btn, self.zoom_btn, self.zoom_in_btn = d.zoom_out_btn, d.zoom_btn, d.zoom_in_btn
+        self.job, self.run_btn, self.stop_btn, self.save_job_btn = d.job, d.run_btn, d.stop_btn, d.save_job_btn
+        self.steps, self.answer, self.answer_took = d.steps, d.answer, d.answer_took
+        self.open_answer_btn, self.folder_btn = d.open_answer_btn, d.folder_btn
         self.shot.covered = self._guide_over_pane
         self.shot.on_zoom = self.zoom_step
         self.shot.on_touch = self._touched
-        pl.addWidget(self.shot, 1)
-        self.browser: Optional[BrowserSession] = None
-        self.who = "idle"
-        self._hold_until = 0.0       # after you click a step, live pictures wait a few seconds
 
-        steps_card, sl = self._card(spacing=8, margins=(12, 14, 8, 10))
-        steps_card.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        head = QHBoxLayout()
-        head.setContentsMargins(4, 0, 6, 0)
-        head.addWidget(theme.card_title("Steps"))
-        head.addStretch()
-        self.step_count = QLabel("0")
-        self.step_count.setObjectName("count")
-        head.addWidget(self.step_count)
-        sl.addLayout(head)
-        self.steps = theme.StepList("Each step the agent takes shows up here.\nClick one to see what it saw.")
-        self.steps.setWordWrap(True)
-        self.steps.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.steps.currentItemChanged.connect(self._show_step)
-        self.steps.itemClicked.connect(self._step_clicked)
-        sl.addWidget(self.steps, 1)
-        split.addWidget(pane)
-        split.addWidget(steps_card)
-        split.setSizes([860, 400])
-        split.setStretchFactor(0, 2)
-        split.setStretchFactor(1, 1)
-        lay.addWidget(split, 1)
-
-        # The answer opens in its own window; this bar shows its first line and reopens it.
-        ans_card, al = self._card(spacing=6, margins=(16, 10, 12, 10))
-        ans_row = QHBoxLayout()
-        ans_row.setSpacing(12)
-        ans_row.addWidget(theme.card_title("Answer"))
-        self.answer = QLabel("The answer opens in its own window when the job is done")
-        self.answer.setObjectName("muted")
-        self.answer.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        ans_row.addWidget(self.answer, 1)
-        self.answer_took = QLabel("")
-        self.answer_took.setObjectName("muted")
-        ans_row.addWidget(self.answer_took)
-        self.folder_btn = QPushButton("  Open run folder")
-        self.folder_btn.setObjectName("ghost")
-        self.folder_btn.setIcon(theme.icon("folder", theme.MUTED, 15))
-        self.folder_btn.clicked.connect(lambda: _open(self.run_dir or runs_dir()))
-        self.open_answer_btn = QPushButton("  Open answer")
-        self.open_answer_btn.setObjectName("primary")
-        self.open_answer_btn.setIcon(theme.icon("search", "#FFFFFF", 15))
-        self.open_answer_btn.setEnabled(False)
-        self.open_answer_btn.clicked.connect(self.show_answer)
-        ans_row.addWidget(self.folder_btn)
-        ans_row.addWidget(self.open_answer_btn)
-        al.addLayout(ans_row)
-        lay.addWidget(ans_card)
         self.setCentralWidget(root)
+        self.page = "drive"
+        self.go("drive")
+        self._build_quick_jobs()
+        self._show_zoom()
         self.set_state("setup")
         self._show_driver("idle", "")
 
@@ -1048,7 +217,7 @@ class MainWindow(QMainWindow):
         b = self.bridge
         b.setup_progress.connect(self._on_setup_progress)
         b.setup_done.connect(self._on_setup_done)
-        b.server_status.connect(lambda t: self.status.setText(t))
+        b.server_status.connect(self.say)
         b.server_ready.connect(self._on_server_ready)
         b.server_failed.connect(self._on_server_failed)
         b.step.connect(self._on_step)
@@ -1057,22 +226,32 @@ class MainWindow(QMainWindow):
         b.turn.connect(self._on_turn)
         b.url.connect(self._show_url)
         b.browser_failed.connect(self._on_browser_failed)
+        b.question.connect(self._on_question)
+        b.job_done.connect(self._on_job_done)
+        b.job_failed.connect(self._on_job_failed)
+        b.recorded.connect(self._on_recorded)
+        b.recording_done.connect(self._on_recording_done)
         self.control_btn.clicked.connect(self._control_clicked)
+        self.live_btn.clicked.connect(self.back_to_live)
         self.back_btn.clicked.connect(lambda: self.browser and self.browser.back())
         self.fwd_btn.clicked.connect(lambda: self.browser and self.browser.forward())
         self.reload_btn.clicked.connect(lambda: self.browser and self.browser.reload())
         self.address.returnPressed.connect(self._go_address)
-        b.question.connect(self._on_question)
-        b.job_done.connect(self._on_job_done)
-        b.job_failed.connect(self._on_job_failed)
+        self.zoom_out_btn.clicked.connect(lambda: self.zoom_step(-1))
+        self.zoom_in_btn.clicked.connect(lambda: self.zoom_step(1))
+        self.zoom_btn.clicked.connect(lambda: self.zoom_step(0))
+        self.record_btn.clicked.connect(self.toggle_recording)
         self.run_btn.clicked.connect(self.run_job)
         self.stop_btn.clicked.connect(self.stop_job)
-        self.record_btn.clicked.connect(self.toggle_recording)
-        b.recorded.connect(self._on_recorded)
-        b.recording_done.connect(self._on_recording_done)
+        self.save_job_btn.clicked.connect(self.save_current_job)
+        self.steps.itemClicked.connect(self._step_clicked)
+        self.steps.currentItemChanged.connect(      # the arrow keys look through the steps too
+            lambda item, _was: self._step_clicked(item) if item and self.steps.hasFocus() else None)
+        self.folder_btn.clicked.connect(lambda: _open(self.run_dir or runs_dir()))
+        self.open_answer_btn.clicked.connect(self.show_answer)
 
     def _guide_steps(self):
-        return [
+        steps = [
             GuideStep("setup", "Getting everything ready",
                       "First time only. On this PC I'm getting the agent's own browser. The model comes "
                       "from the PC you picked (or is downloaded here, about 9 GB, if it runs on this PC). "
@@ -1080,7 +259,7 @@ class MainWindow(QMainWindow):
                       lambda: self.pill, lambda: self.state in ("ready", "working")),
             GuideStep("type", "Type a job",
                       "Say what to do in plain words, with the site if you know it. "
-                      "One clear goal works best. Or press a quick job under the box.",
+                      "One clear goal works best. Or press one of the quick jobs under the box.",
                       lambda: self.job, lambda: bool(self.job.toPlainText().strip()) or self.jobs_started > 0),
             GuideStep("run", "Press Run job",
                       "The agent starts working in the browser on the left, where you can watch it.",
@@ -1095,33 +274,93 @@ class MainWindow(QMainWindow):
                       "The answer opens in its own window, with the page as the job ended and every "
                       "step's picture. Copy or save any of them. Open answer here brings it back.",
                       lambda: self.open_answer_btn, lambda: False, button="Got it"),
+            GuideStep("page-jobs", "Every job you can run at a press",
+                      "Press a button to run one. Edit puts a saved job in the box so you can change it first. "
+                      "To teach a new one by doing it yourself, press Record a new job.",
+                      lambda: self.jobs.saved_title, lambda: False, button="Got it", page="jobs"),
+            GuideStep("page-leads", "Pick, then press Start batch",
+                      "Choose the kind of business and the suburbs. It works through them by itself and "
+                      "adds each lead to that trade's spreadsheet on the right.",
+                      lambda: self.leads.trade, lambda: False, button="Got it", page="leads"),
+            GuideStep("page-history", "Every job you've run",
+                      "Click one to read its answer and see its pictures. Run it again repeats it.",
+                      lambda: self.history.find, lambda: False, button="Got it", page="history"),
+            GuideStep("page-settings", "Change, then press Save settings",
+                      "Nothing changes until you press Save settings. Undo changes puts it all back.",
+                      lambda: self.settings.save_btn, lambda: False, button="Got it", page="settings"),
         ]
+        if "answer" in self.cfg.guide_done or "watch" in self.cfg.guide_done:      # he knows the old layout
+            steps.insert(0, GuideStep(
+                "new-look", "Same app, new layout",
+                "Everything you had is still here. Quick jobs sit under the job box. The leads batch, your "
+                "saved jobs and recordings, and Settings have their own pages here, and History keeps "
+                "every past job.",
+                lambda: self.rail, lambda: False, button="Got it", heading="NEW IN THIS VERSION"))
+        return steps
+
+    # ---------- pages ----------
+
+    def go(self, page: str) -> None:
+        if page != self.page and self.page == "settings" and self.settings.dirty:
+            box = QMessageBox(QMessageBox.Question, "Save your settings?", "You changed some settings.", parent=self)
+            save = box.addButton("Save settings", QMessageBox.AcceptRole)
+            drop = box.addButton("Undo changes", QMessageBox.DestructiveRole)
+            box.addButton("Keep editing", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is drop:
+                self.settings.load()
+            elif box.clickedButton() is not save or not self.settings.save():
+                self.rail.buttons["settings"].setChecked(True)
+                return
+        self.page = page
+        self.rail.buttons[page].setChecked(True)
+        self.stack.setCurrentWidget(self.pages[page])
+
+    def _dots(self) -> None:
+        """The dots on the rail, so you can see from any page that something is going on."""
+        turn = self.who == "you" and bool(self.why)
+        busy = theme.RED if self.recording else theme.YELLOW if turn else \
+            theme.BLUE if self.state == "working" else ""
+        self.rail.buttons["drive"].set_dot(busy)
+        self.rail.buttons["leads"].set_dot(theme.BLUE if self.batch is not None else "")
 
     # ---------- state ----------
 
     def set_state(self, state: str, text: str = ""):
         self.state = state
-        color, label = PILL[state]
-        self.pill.setText(f"\u25CF  {label}")
-        self.pill.setStyleSheet(theme.soft_label_style(color, 30, border=color))
+        color, words = PILL[state]
+        self.pill.setText(words)
+        self.pill.setStyleSheet(f"background:{color}; color:{theme.ink_on(color)};")
         if text:
-            self.status.setText(text)
+            self.say(text)
         busy = state == "working"
-        self.run_btn.setEnabled(state == "ready")
-        self.stop_btn.setEnabled(busy)
+        self.run_btn.setEnabled(state == "ready" and not self.recording)
+        self.drive.set_busy(busy)
         self.job.setReadOnly(busy)
+        self.retry_btn.setVisible(state == "error")
+        self._enable_jobs()
+
+    def _enable_jobs(self) -> None:
+        busy = self.state == "working" or self.recording
         for chip in self.quick_chips:
-            chip.setEnabled(not busy and not self.recording)
-        if self.recording:
-            self.run_btn.setEnabled(False)
+            chip.setEnabled(not busy)
         self.record_btn.setEnabled(self.recording or (not busy and self.browser is not None))
+        self.jobs.set_enabled(not busy, not busy and self.browser is not None)
+        self.leads.set_ready(self.state == "ready" and not self.recording, self.batch is not None)
+        self.leads.show_batch(self.batch)
+        self.history.update_buttons()
+        self._dots()
+
+    def say(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.setToolTip(text)
 
     def _update_gpu(self, used: Optional[float] = None):
         self.gpu.show()
         if self.far:
             txt = f"Model on {self.cfg.server_address or 'the other PC'}"
             if used:
-                txt += f"  ·  using {used:.1f} GB there"
+                txt += f", using {used:.1f} GB there"
             self.gpu.setText(txt)
             return
         g = gpu_info()
@@ -1130,23 +369,25 @@ class MainWindow(QMainWindow):
             return
         txt = f"{g['name']}"
         if used is not None:
-            txt += f"  ·  model using {used:.1f} GB (cap {self.cfg.vram_cap_gb:.0f} GB)"
+            txt += f", model using {used:.1f} GB (cap {self.cfg.vram_cap_gb:.0f} GB)"
         self.gpu.setText(txt)
 
     # ---------- setup and model ----------
 
     def begin(self):
+        self.notice.done()
         if not self.cfg.server_mode:
             if WhereDialog(self, self.cfg).exec() != QDialog.Accepted:
                 self.set_state("error", "Pick where the model runs in Settings to get started.")
                 return
+            self.settings.load()
             self.server = self._make_server()
         self._update_gpu()
         if everything_ready(self.cfg):
             self.start_server()
             return
         self.set_state("setup", "Downloading what the agent needs (first run only)")
-        self.progress.show()
+        self.notice.progress("Getting everything ready", "Downloading what the agent needs (first run only)", 0.0)
         self._cancel_setup = False
 
         def work():
@@ -1160,18 +401,17 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_setup_progress(self, frac: float, text: str):
-        self.progress.show()
-        self.progress.setValue(int(frac * 1000))
-        self.status.setText(text)
+        self.notice.progress("Getting everything ready", text, frac)
+        self.say(text)
 
     def _on_setup_done(self, err: str):
-        self.progress.hide()
+        self.notice.done()
         if self._cancel_setup:          # the window is closing
             return
         if err:
             self.set_state("error", err)
-            if QMessageBox.question(self, "Setup didn't finish", f"{err}\n\nTry again?") == QMessageBox.Yes:
-                self.begin()
+            self.notice.problem("Setup didn't finish", err, [("Try again", self.begin),
+                                                             ("Change settings", self.open_settings)])
             return
         self.start_server()
 
@@ -1186,7 +426,7 @@ class MainWindow(QMainWindow):
                                       on_failed=b.browser_failed.emit)
         self.shot.session = self.browser
         self.browser.start()
-        self.record_btn.setEnabled(self.state != "working")
+        self._enable_jobs()
         self._thumb_tries = 0
         if winthumb.IS_WINDOWS and self.cfg.direct_view and not self.cfg.browser_window:
             QTimer.singleShot(1500, self._try_direct_view)
@@ -1215,12 +455,18 @@ class MainWindow(QMainWindow):
         self.zoom_out_btn.setEnabled(z > ZOOMS[0])
         self.zoom_in_btn.setEnabled(z < ZOOMS[-1])
 
+    def _pane_rect(self) -> QRect:
+        """Where the page shows, inside this window. Empty when another page is open."""
+        if not self.shot.isVisible():
+            return QRect()
+        return QRect(self.shot.mapTo(self, QPoint(0, 0)), self.shot.size())
+
     def _guide_over_pane(self) -> bool:
         """Windows draws Chrome above everything in its spot, so step aside for the guide."""
         guide = getattr(self, "guide", None)
         if guide is None:
             return False
-        pane = QRect(self.shot.mapTo(self, QPoint(0, 0)), self.shot.size())
+        pane = self._pane_rect()
         return any(w.isVisible() and pane.intersects(w.geometry()) for w in (guide.bubble, guide.ring))
 
     def _try_direct_view(self):
@@ -1249,21 +495,19 @@ class MainWindow(QMainWindow):
 
     def close_browser(self):
         if self.recording:
-            self.recording = False
-            self.record_btn.setText("\u25CF  Record")
-            self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
+            self._set_recording(False)
         if self.browser is not None:
             self.shot.detach_thumb()
             self.browser.close()
             self.browser = None
             self.shot.session = None
             self.shot.show_message("The browser is closed")
-        self.record_btn.setEnabled(False)
+        self._enable_jobs()
 
     def _on_browser_failed(self, err: str):
-        self.shot.show_message(err)
-        self.status.setText(err)
         self.close_browser()
+        self.shot.show_message(err)
+        self.say(err)
 
     def start_server(self):
         self.open_browser()
@@ -1286,88 +530,71 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_server_ready(self, used: Optional[float]):
-        self.progress.hide()
+        self.notice.done()
         self._update_gpu(used)
         if self.far:
             size = f", using {used:.1f} GB there" if used else ""
-            self.set_state("ready", f"Connected to {self.cfg.server_address}{size}. Type a job and press Run.")
+            self.set_state("ready", f"Connected to {self.cfg.server_address}{size}. Type a job and press Run job.")
             return
         over = used > self.cfg.vram_cap_gb
         note = (f"Over your {self.cfg.vram_cap_gb:.0f} GB cap. Pick a lighter model in Settings."
-                if over else "Type a job and press Run.")
+                if over else "Type a job and press Run job.")
         if self.cfg.share_on_network:
             note = f"Shared on your network: on the laptop, use address {self.server.shared_address()}. " + note
         self.set_state("ready", f"Model ready ({used:.1f} GB). {note}")
 
     def _on_server_failed(self, err: str):
-        self.progress.hide()
         self.set_state("error", err)
         if self.far:
-            box = QMessageBox(QMessageBox.Warning, "Couldn't use the other PC's model", err, parent=self)
-            change = box.addButton("Change settings", QMessageBox.AcceptRole)
-            retry = box.addButton("Try again", QMessageBox.ActionRole)
-            box.addButton(QMessageBox.Close)
-            box.exec()
-            if box.clickedButton() is change:
-                self.open_settings()
-            elif box.clickedButton() is retry:
-                self.start_server()
+            self.notice.problem("Couldn't use the other PC's model", err,
+                                [("Try again", self.start_server), ("Change settings", self.open_settings)])
             return
-        QMessageBox.warning(self, "The model didn't start", f"{err}\n\nThe log is at {log_path().parent}.")
+        self.notice.problem("The model didn't start", err,
+                            [("Try again", self.start_server), ("Change settings", self.open_settings),
+                             ("Open the log", lambda: _open(log_path().parent))])
 
     # ---------- quick jobs ----------
 
     def _build_quick_jobs(self):
-        """The row of one-click jobs under the job box: the built-in ones, then his saved ones."""
-        while self.quick_row.count():
-            item = self.quick_row.takeAt(0)
+        """The one-press jobs under the job box: the built-in ones, then his saved ones and recordings.
+        The Jobs page shows the same ones with more room."""
+        rows = self.drive.quick_list
+        while rows.count():
+            item = rows.takeAt(0)
             if item.widget():
                 item.widget().hide()          # gone at once, even before Qt gets round to deleting it
                 item.widget().deleteLater()
         self.quick_chips = []
-        label = QLabel("Quick jobs")
-        label.setStyleSheet(f"color:{theme.FAINT}; font-size:12px;")
-        self.quick_row.addWidget(label)
         for job in quick_jobs.BUILT_IN:
             chip = self._chip(job.title, job.tip)
             chip.clicked.connect(lambda _=False, j=job: self.use_quick_job(j))
-            self.quick_row.addWidget(chip)
         chip = self._chip("Leads batch", "Leads for many suburbs in one go, saved to one spreadsheet")
-        chip.clicked.connect(self.start_batch)
-        self.quick_row.addWidget(chip)
+        chip.clicked.connect(lambda: self.go("leads"))
         for saved in self.cfg.saved_jobs:
             chip = self._chip(saved["title"], saved["text"] + "\n\nRight-click to delete.", saved=True)
             chip.clicked.connect(lambda _=False, t=saved["text"]: self._run_text(t))
             chip.setContextMenuPolicy(Qt.CustomContextMenu)
             chip.customContextMenuRequested.connect(
                 lambda _pos, t=saved["text"], c=chip: self._saved_menu(c, t))
-            self.quick_row.addWidget(chip)
-        for rec in recorder.load_all():
-            chip = self._chip("\u25B6 " + quick_jobs.short_title(rec.title, 22),
+        recordings = recorder.load_all()
+        for rec in recordings:
+            chip = self._chip("\u25B6 " + quick_jobs.short_title(rec.title, 34),
                               f"Your recording: {len(rec.acts)} steps, replayed without the model."
                               "\n\nRight-click to delete.")
             chip.clicked.connect(lambda _=False, r=rec: self.use_recording(r))
             chip.setContextMenuPolicy(Qt.CustomContextMenu)
             chip.customContextMenuRequested.connect(
                 lambda _pos, r=rec, c=chip: self._recording_menu(c, r))
-            self.quick_row.addWidget(chip)
-        self.quick_row.addStretch()
-        self.save_job_btn = QPushButton("+ Save this job")
-        self.save_job_btn.setObjectName("ghost")
-        self.save_job_btn.setStyleSheet("padding:3px 10px; font-size:12px;")
-        self.save_job_btn.setToolTip("Keep the job in the box as a quick job, so next time it's one click")
-        self.save_job_btn.clicked.connect(self.save_current_job)
-        self.quick_row.addWidget(self.save_job_btn)
-        busy = getattr(self, "state", "") == "working" or getattr(self, "recording", False)
-        for chip in self.quick_chips:
-            chip.setEnabled(not busy)
+        rows.addStretch()
+        self.jobs.rebuild(self.cfg.saved_jobs, recordings)
+        self._enable_jobs()
 
     def _chip(self, title: str, tip: str, saved: bool = False) -> QPushButton:
         chip = QPushButton(("\u2605 " if saved else "") + title)
+        chip.setObjectName("pick")
         chip.setToolTip(tip)
         chip.setCursor(Qt.PointingHandCursor)
-        chip.setStyleSheet(f"QPushButton {{ border-radius:13px; padding:3px 12px; font-size:12px; }}"
-                           f"QPushButton:hover {{ border-color:{theme.ACCENT}; }}")
+        self.drive.quick_list.addWidget(chip)
         self.quick_chips.append(chip)
         return chip
 
@@ -1382,18 +609,30 @@ class MainWindow(QMainWindow):
         self._run_text(job.fill(dlg.answers()))
 
     def _run_text(self, text: str):
+        self.go("drive")
         self.job.setPlainText(text)
         if self.run_btn.isEnabled():
             self.run_job()
         else:
-            self.status.setText("The job is in the box. Press Run job once the agent is ready.")
+            self.say("The job is in the box. Press Run job once the agent is ready.")
+
+    def edit_job(self, text: str):
+        """Put a saved job in the box, ready to change before running it."""
+        self.go("drive")
+        if self.state == "working":
+            self.say("Wait for the running job to finish, then edit that one.")
+            return
+        self.job.setPlainText(text)
+        self.job.setFocus()
+        self.say("Change what you like, then press Run job.")
 
     def save_current_job(self):
         ok, msg = quick_jobs.add_saved(self.cfg.saved_jobs, self.job.toPlainText())
         if ok:
             self.cfg.save()
             self._build_quick_jobs()
-        self.status.setText(msg)
+            self.drive.show_tab(0)             # so you see it land in the list
+        self.say(msg)
 
     def _saved_menu(self, chip: QPushButton, text: str):
         menu = QMenu(self)
@@ -1401,22 +640,45 @@ class MainWindow(QMainWindow):
         if menu.exec(chip.mapToGlobal(chip.rect().bottomLeft())) is gone:
             self.delete_saved_job(text)
 
+    def _ask_delete_job(self, text: str):
+        if self._sure("Delete this saved job?", text):
+            self.delete_saved_job(text)
+
+    def _sure(self, question: str, what: str) -> bool:
+        return QMessageBox.question(self, "Delete?", f"{question}\n\n{theme.fit_text(what, 14, 420)}") \
+            == QMessageBox.Yes
+
     def delete_saved_job(self, text: str):
         self.cfg.saved_jobs = [s for s in self.cfg.saved_jobs if s.get("text") != text]
         self.cfg.save()
         self._build_quick_jobs()
-        self.status.setText("Deleted that saved job.")
+        self.say("Deleted that saved job.")
+
+    # ---------- past jobs ----------
+
+    def _recording_named(self, title: str) -> Optional[recorder.Recording]:
+        return next((r for r in recorder.load_all() if recorder.safe_name(r.title)[:30] ==
+                     recorder.safe_name(title)[:30]), None)
+
+    def can_run_again(self, run: history.PastRun) -> bool:
+        if self.state == "working" or self.recording:
+            return False
+        return self._recording_named(run.recording) is not None if run.recording else bool(run.job)
+
+    def run_again(self, run: history.PastRun):
+        if run.recording:
+            self.use_recording(self._recording_named(run.recording))
+        else:
+            self._run_text(run.job)
 
     # ---------- leads batch ----------
 
     def start_batch(self):
         if self.state != "ready":
-            self.status.setText("Start the batch once the agent is ready.")
+            self.say("Start the batch once the agent is ready.")
             return
-        dlg = BatchDialog(self)
-        if dlg.exec() != QDialog.Accepted:
-            return
-        self.batch = dlg.make()
+        self.batch = self.leads.make()
+        self.go("drive")
         self._next_in_batch()
 
     def _next_in_batch(self):
@@ -1427,33 +689,47 @@ class MainWindow(QMainWindow):
             self.batch = None
             self.job_text = f"Leads batch: {b.trade}"
             self._job_started = self._batch_started
-            self.run_dir = b.sheet.path.parent        # "Open run folder" opens the spreadsheet's folder
+            self.run_dir = b.sheet.path.parent        # "Run folder" opens the spreadsheet's folder
             self._finish(b.summary(), None, ok=True)
             self.set_state("ready", f"Batch done: {len(b.found)} new leads")
+            self._late_settings()
             return
         if b.done == 0:
             self._batch_started = time.monotonic()
         self.job.setPlainText(b.job_text())
         self.run_job()
         if self.state == "working":
-            self.status.setText(b.progress())
+            self.say(b.progress())
             self.answer.setText(b.progress())
         else:                                 # the browser wasn't open yet; try again shortly
             QTimer.singleShot(3000, self._next_in_batch)
 
-    def _batch_job_ended(self, answer: str) -> bool:
+    def _batch_job_ended(self, answer: str, run_dir) -> bool:
         """After each job in a batch: save its leads and start the next suburb. True if handled."""
         b = self.batch
         if b is None:
             return False
         where = b.current
+        self._keep_run(run_dir, answer or "This one stopped before it had an answer.", bool(answer),
+                       title=f"Leads batch: {b.trade} in {where}")
         new = b.record(answer, ok=bool(answer))
-        self.status.setText(f"{where}: {len(new)} new leads")
-        self.set_state("ready")
+        self.leads.refresh_sheets()
+        self.set_state("ready", f"{where}: {len(new)} new leads")
         QTimer.singleShot(1500, self._next_in_batch)
         return True
 
     # ---------- teach by showing ----------
+
+    def record_from_jobs(self):
+        self.go("drive")
+        if not self.recording:
+            self.toggle_recording()
+
+    def _set_recording(self, on: bool):
+        self.recording = on
+        self.drive.show_recording(on)
+        self.set_state(self.state)
+        self._show_sign()
 
     def toggle_recording(self):
         if self.recording:
@@ -1463,19 +739,20 @@ class MainWindow(QMainWindow):
                 f.result() if not f.cancelled() and f.exception() is None else []))
             return
         if self.browser is None or not self.browser.is_open or self.state == "working":
-            self.status.setText("Open the browser first, then press Record.")
+            self.say("Open the browser first, then press Record.")
             return
-        self.recording = True
-        self.steps.clear()
-        self.step_count.setText("0")
-        self.record_btn.setText("\u25A0  Stop recording")
-        self.record_btn.setStyleSheet(f"QPushButton {{ background:{theme.RED}; color:white; font-weight:600;"
-                                      f" border-color:{theme.RED}; }}")
-        self.set_state(self.state)
+        self._clear_steps()
+        self._set_recording(True)
         self.browser.take_control("")
         self.browser.start_recording(self.bridge.recorded.emit)
-        self.status.setText("Recording. Do the job yourself in the browser, then press Stop recording.")
+        self.say("Recording. Do the job yourself in the browser, then press Stop recording.")
         self.shot.setFocus()
+
+    def _clear_steps(self):
+        self.back_to_live()
+        self.steps.clear()
+        self.drive.count_steps()
+        self.drive.show_tab(1)
 
     def _on_recorded(self, act):
         words = act.words()
@@ -1492,34 +769,39 @@ class MainWindow(QMainWindow):
         item.setData(theme.THOUGHT, "Recorded")
         self.steps.addItem(item)
         self.steps.scrollToBottom()
-        self.step_count.setText(str(n))
+        self.drive.count_steps()
 
     def _on_recording_done(self, acts):
-        self.recording = False
-        self.record_btn.setText("\u25CF  Record")
-        self.record_btn.setStyleSheet(f"QPushButton {{ color:{theme.RED}; font-weight:600; }}")
-        self.set_state(self.state)
+        self._set_recording(False)
         if self.browser and self.who == "you":
             self.browser.hand_back()
         if not acts:
-            self.status.setText("Nothing was recorded.")
+            self.say("Nothing was recorded.")
             return
         dlg = RecordingDialog(self, acts)
         if dlg.exec() != QDialog.Accepted:
-            self.status.setText("Recording thrown away.")
+            self.say("Recording thrown away.")
             return
         rec = dlg.result_recording()
         rec.save()
         self._build_quick_jobs()
-        self.status.setText(f"Saved “{rec.title}”. Press its \u25B6 chip to replay it.")
+        self.drive.show_tab(0)
+        self.say(f"Saved “{rec.title}”. Press it under Quick jobs to replay it.")
 
     def _recording_menu(self, chip: QPushButton, rec: recorder.Recording):
         menu = QMenu(self)
         gone = menu.addAction("Delete this recording")
         if menu.exec(chip.mapToGlobal(chip.rect().bottomLeft())) is gone:
-            recorder.delete(rec.title)
-            self._build_quick_jobs()
-            self.status.setText("Deleted that recording.")
+            self.delete_recording(rec)
+
+    def _ask_delete_recording(self, rec: recorder.Recording):
+        if self._sure("Delete this recording?", rec.title):
+            self.delete_recording(rec)
+
+    def delete_recording(self, rec: recorder.Recording):
+        recorder.delete(rec.title)
+        self._build_quick_jobs()
+        self.say("Deleted that recording.")
 
     def use_recording(self, rec: recorder.Recording):
         answers = {}
@@ -1531,22 +813,28 @@ class MainWindow(QMainWindow):
             answers = dlg.answers()
         self.replay(rec, recorder.runs_for(answers) if answers else [{}])
 
-    def replay(self, rec: recorder.Recording, runs: list):
-        if self.state != "ready" or self.browser is None or not self.browser.is_open:
-            self.status.setText("Replay once the agent and its browser are ready.")
-            return
-        self.steps.clear()
-        self.step_count.setText("0")
+    def _job_begins(self, words: str, answer: str):
+        """Clears the last job off the page, ready for a new one."""
+        if self.batch is None:           # a batch leaves you on the page you're looking at
+            self.go("drive")
+        self._clear_steps()
         self.answer_text = ""
-        self.job_text = f"Replay: {rec.title}"
+        self.job_text = words
         self._last_frame = None
         self._step_pics = []
-        self.answer.setText("Replaying")
+        self._replaying = ""
+        self.answer.setText(answer)
         self.answer_took.setText("")
         self._job_started = time.monotonic()
         self.open_answer_btn.setEnabled(False)
-        self._hold_until = 0.0
         self.jobs_started += 1
+
+    def replay(self, rec: recorder.Recording, runs: list):
+        if self.state != "ready" or self.browser is None or not self.browser.is_open:
+            self.say("Replay once the agent and its browser are ready.")
+            return
+        self._job_begins(f"Replay: {rec.title}", "Replaying")
+        self._replaying = rec.title
         b = self.bridge
         self.runner = Replay(self.cfg, self.server.endpoint_config(), self.browser, rec, runs,
                              on_step=b.step.emit, on_done=b.job_done.emit, on_error=b.job_failed.emit,
@@ -1554,34 +842,23 @@ class MainWindow(QMainWindow):
         self.run_dir = self.runner.start()
         self.set_state("working", f"Replaying {rec.title}")
 
-
     # ---------- jobs ----------
 
     def run_job(self):
         job = self.job.toPlainText().strip()
         if not job:
+            self.say("Type a job in the box first.")
             self.job.setFocus()
             return
         if self.browser is None or (self.browser.ready.is_set() and not self.browser.is_open):
             self.browser = None
             self.open_browser()
-            self.status.setText("Opening the browser first. Press Run job again in a moment.")
+            self.say("Opening the browser first. Press Run job again in a moment.")
             return
         if not self.browser.is_open:
-            self.status.setText("The browser is still opening. Press Run job again in a moment.")
+            self.say("The browser is still opening. Press Run job again in a moment.")
             return
-        self.steps.clear()
-        self.step_count.setText("0")
-        self.answer_text = ""
-        self.job_text = job
-        self._last_frame = None
-        self._step_pics = []
-        self.answer.setText("Working on it")
-        self.answer_took.setText("")
-        self._job_started = time.monotonic()
-        self.open_answer_btn.setEnabled(False)
-        self._hold_until = 0.0
-        self.jobs_started += 1
+        self._job_begins(job, "Working on it")
         b = self.bridge
         self.runner = JobRunner(self.cfg, self.server.endpoint_config(),
                                 on_step=b.step.emit, ask=self._ask_from_worker,
@@ -1593,9 +870,10 @@ class MainWindow(QMainWindow):
     def stop_job(self):
         if self.batch:
             self.batch.stopped = True
+            self.leads.show_batch(self.batch)
         if self.runner:
             self.runner.stop()
-            self.status.setText("Stopping")
+            self.say("Stopping")
 
     def _ask_from_worker(self, question: str) -> str:
         """Called on the worker thread; waits for the pop-up's answer."""
@@ -1606,11 +884,12 @@ class MainWindow(QMainWindow):
         return self._answer_box["reply"]
 
     def _on_question(self, question: str):
-        self.status.setText("Waiting for your OK")
+        self.say("Waiting for your OK")
+        QApplication.alert(self, 0)
         reply = AskDialog(self, question).answer()
         self._answer_box["reply"] = reply
         self._answer_box["event"].set()
-        self.status.setText("Working on your job" if reply else "Stopping")
+        self.say("Working on your job" if reply else "Stopping")
 
     def _on_step(self, step: Step):
         item = QListWidgetItem(f"{step.number}. {step.action}\n{step.thought[:220]}")
@@ -1621,34 +900,47 @@ class MainWindow(QMainWindow):
         item.setToolTip(step.thought)
         self._step_pics.append((f"Step {step.number}: {step.action}", str(step.screenshot) if step.screenshot else None))
         self.steps.addItem(item)
-        self.steps.setCurrentItem(item)
-        self.step_count.setText(str(self.steps.count()))
-        self.status.setText(f"Step {step.number}: {step.action}")
+        if not self.looking:
+            self.steps.blockSignals(True)         # moving on by itself isn't you picking a step
+            self.steps.setCurrentItem(item)
+            self.steps.blockSignals(False)
+            self.steps.scrollToItem(item)
+        self.drive.count_steps()
+        if self.batch is None:                    # a batch says how far through the suburbs it is instead
+            self.say(f"Step {step.number}: {step.action}")
 
     def _on_frame(self, data: bytes):
         self._last_frame = data
-        if time.monotonic() >= self._hold_until:
+        if not self.looking:
             self.shot.show_bytes(data, live=True)
 
     # ---------- who drives ----------
 
     def _show_driver(self, who: str, why: str):
-        self.who = who
-        self.shot.driver = who
-        key = "turn" if who == "you" and why else who
-        color, text = DRIVER[key]
-        self.driver_bar.setText(text.format(why=why.rstrip(".")))
-        self.driver_bar.setStyleSheet(
-            f"background:{theme.tint(color, 26)}; color:{theme.TEXT if key == 'idle' else color};"
-            f" border:1px solid {theme.tint(color, 60)};")
-        self.control_btn.setIcon(theme.icon("pointer", "#FFFFFF", 15))
-        self.control_btn.setVisible(who in ("agent", "you"))
-        self.control_btn.setText("Hand back" if who == "you" else "Take control")
-        self.shot.update()
+        self.who, self.why = who, why
+        self._show_sign()
+        self._dots()
         if who == "you":
-            self.status.setText("You're driving. The agent waits for you.")
+            self.say("You're driving. The agent waits for you.")
         elif who == "agent" and self.state == "working":
-            self.status.setText("The agent is driving again")
+            self.say("The agent is driving again")
+
+    def _show_sign(self):
+        """The sign over the browser and the edge round it: one look at the colour says who drives."""
+        key, why, step = self.who, self.why, ""
+        if self.looking:
+            key = "looking"
+            step, why = self._look_at
+        elif self.recording:
+            key = "recording"
+        elif self.who == "you" and self.why:
+            key = "turn"
+        self.driver_bar.show_state(key, why, step)
+        self.frame.set_edge(self.driver_bar.color)
+        self.live_btn.setVisible(self.looking)
+        self.control_btn.setText("Hand back" if self.who == "you" else "Take control")
+        self.control_btn.setVisible(self.who in ("agent", "you") and not self.looking and not self.recording)
+        self.driver_bar.update()
 
     def _control_clicked(self):
         if not self.browser:
@@ -1660,11 +952,13 @@ class MainWindow(QMainWindow):
 
     def _touched(self):
         """You clicked or typed in the page: if the agent was driving, you take over."""
-        self._hold_until = 0.0
+        self.back_to_live()
         if self.who == "agent" and self.browser:
             self.browser.take_control("")
 
     def _on_turn(self, why: str):
+        self.go("drive")
+        self.back_to_live()
         QApplication.alert(self, 0)
         self.raise_()
         self.activateWindow()
@@ -1682,47 +976,64 @@ class MainWindow(QMainWindow):
             self.shot.setFocus()
 
     def _step_clicked(self, item: QListWidgetItem):
-        self._hold_until = time.monotonic() + 5     # let you look at that step first
-        self._show_step(item)
-
-    def _show_step(self, item: Optional[QListWidgetItem], _prev=None):
-        if not item:
-            return
-        if self.state == "working" and time.monotonic() >= self._hold_until:
-            return                                    # the live view is showing
+        """Show what the agent saw at that step. The live page comes back when you press the button for it."""
         path = item.data(Qt.UserRole)
         if path and Path(path).exists():
+            self.looking = True
+            self._look_at = str(item.data(theme.NUMBER)), str(item.data(theme.ACTION))
             self.shot.show_file(path)
+            self._show_sign()
+
+    def back_to_live(self):
+        if not self.looking:
+            return
+        self.looking = False
+        if self._last_frame:
+            self.shot.show_bytes(self._last_frame, live=True)
+        else:
+            self.shot.show_live()
+        self._show_sign()
+
+    # ---------- when a job ends ----------
 
     def _on_job_done(self, answer: str, run_dir):
         self.jobs_finished += 1
-        self._hold_until = 0.0
-        if self._batch_job_ended(answer):
+        if self._batch_job_ended(answer, run_dir):
             return
         self._finish(answer, run_dir, ok=True)
         self.set_state("ready", f"Done in {self.steps.count()} steps.")
+        self._late_settings()
 
     def _on_job_failed(self, msg: str, run_dir):
         self.jobs_finished += 1
-        self._hold_until = 0.0
-        if self._batch_job_ended(""):
+        if self._batch_job_ended("", run_dir):
             return
         self._finish(msg, run_dir, ok=False)
         self.set_state("ready", "The job stopped. Details are in the answer window.")
+        self._late_settings()
+
+    def _keep_run(self, run_dir, answer: str, ok: bool, title: str = ""):
+        """Keeps the page as the job ended, and what History needs to show it later."""
+        if not run_dir:
+            return
+        folder = Path(run_dir)
+        if self._last_frame:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / FINAL_NAME).write_bytes(self._last_frame)
+            except OSError:
+                pass
+        took = took_words(time.monotonic() - self._job_started) if self._job_started else ""
+        history.save(folder, title=title or self.job_text, job="" if self._replaying else self.job_text,
+                     answer=answer, ok=ok, took=took, steps=self._step_pics, recording=self._replaying)
 
     def _finish(self, text: str, run_dir, ok: bool):
         self.answer_text = text
         self._answer_ok = ok
         if run_dir:
             self.run_dir = Path(run_dir)
-            if self._last_frame:                  # keep the page as the job ended
-                try:
-                    self.run_dir.mkdir(parents=True, exist_ok=True)
-                    (self.run_dir / FINAL_NAME).write_bytes(self._last_frame)
-                except OSError:
-                    pass
-        first = next((line.strip(" -*#") for line in text.splitlines() if line.strip()), "")
-        self.answer.setText(first or "No answer came back")
+        self._keep_run(run_dir, text, ok)
+        self.answer.setText(history.first_line(text) or "No answer came back")
         self.answer.setToolTip(text)
         self.took_text = took_words(time.monotonic() - self._job_started) if self._job_started else ""
         self.answer_took.setText(f"Took {self.took_text}" if self.took_text else "")
@@ -1746,20 +1057,38 @@ class MainWindow(QMainWindow):
     # ---------- settings / close ----------
 
     def open_settings(self):
-        dlg = SettingsDialog(self, self.cfg)
-        if dlg.exec() != QDialog.Accepted:
+        self.go("settings")
+
+    def _settings_saved(self):
+        """Settings take effect at once, or when the running job is done."""
+        changed = (self.settings.model_changed, self.settings.browser_changed)
+        if self._settings_wait:
+            changed = tuple(a or b for a, b in zip(changed, self._settings_wait, strict=True))
+        if self.state == "working" or self.batch is not None or self.recording:
+            self._settings_wait = changed
+            self.say("Saved. It takes effect when this job is done.")
             return
-        restart = dlg.apply()
-        if self.state == "working":
-            return
-        if dlg.browser_changed:
+        self._settings_wait = None
+        self._use_settings(*changed)
+
+    def _late_settings(self):
+        if self._settings_wait:
+            changed, self._settings_wait = self._settings_wait, None
+            self._use_settings(*changed)
+
+    def _use_settings(self, model_changed: bool, browser_changed: bool):
+        if browser_changed:
             self.close_browser()
-        if restart or self.state == "error":
+        if model_changed or self.state == "error":
+            self._cancel_setup = True
             self.server.stop()
             self.server = self._make_server()
             self.begin()
-        elif dlg.browser_changed:
+        elif browser_changed:
             self.open_browser()
+            self.say("Saved. The browser is opening again.")
+        else:
+            self.say("Saved.")
 
     def closeEvent(self, e):
         self._cancel_setup = True
@@ -1771,9 +1100,10 @@ class MainWindow(QMainWindow):
 
 
 def _open(path: Path):
-    path.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        os.startfile(str(path))  # noqa: S606 - opens Explorer
+        os.startfile(str(path))  # noqa: S606 - opens Explorer, or a spreadsheet in Excel
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(path)])
     else:

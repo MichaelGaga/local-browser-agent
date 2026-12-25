@@ -10,7 +10,7 @@ from PIL import Image
 from PySide6.QtWidgets import QApplication
 
 from lba.runner import Step
-from lba.ui import main_window as mw
+from lba.ui import dialogs, main_window as mw
 
 
 def _app():
@@ -64,6 +64,13 @@ def test_window_flow(tmp_path, monkeypatch):
     assert not w.shot.live and w.shot.image.pixelColor(10, 10).blue() > 120
     w._on_frame(buf.getvalue())
     assert not w.shot.live                     # held: you're looking at a step
+    assert "Step 1" in w.driver_bar.text() and w.live_btn.isVisible()
+    w._on_step(Step(3, "Still going.", "Scroll 300", {}, shot))
+    assert not w.shot.live                     # a new step doesn't pull you away from it
+    w.live_btn.click()
+    assert w.shot.live and not w.live_btn.isVisible()
+    w.steps.takeItem(2)
+    w._step_pics.pop()
     assert "Watch it work" in w.guide.bubble.title.text()
 
     w._job_started = time.monotonic() - 83          # the job took 1 min 23 sec
@@ -103,9 +110,6 @@ def test_window_flow(tmp_path, monkeypatch):
         w.zoom_step(1)
     assert w.cfg.page_zoom == 2.0 and not w.zoom_in_btn.isEnabled()
     w.zoom_step(0)
-    out = os.environ.get("LBA_SHOT")
-    if out:
-        w.grab().save(out)
     w.server.stop()
     w.close()
 
@@ -113,7 +117,7 @@ def test_window_flow(tmp_path, monkeypatch):
 def test_other_pc_choice_and_settings(monkeypatch):
     app = _app()
     monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
-    monkeypatch.setattr(mw, "check_address", lambda a: (True, f"Found Ollama 0.40.23 at {a}:11434."))
+    monkeypatch.setattr(dialogs, "check_address", lambda a: (True, f"Found Ollama 0.40.23 at {a}:11434."))
     w = mw.MainWindow()
     w.show()
 
@@ -124,24 +128,46 @@ def test_other_pc_choice_and_settings(monkeypatch):
     d.address.edit.setText("10.0.0.20")
     _pump(app, 0.2)
     assert d.address.isVisible()
-    out = os.environ.get("LBA_SHOT_DIR")
-    if out:
-        d.grab().save(f"{out}/where.png")
     d._go()
     assert w.cfg.server_mode == "remote" and w.cfg.server_address == "10.0.0.20"
     assert "Found Ollama" in d.address.result.text()
 
-    # Settings shows the address rows and hides the this-PC rows.
-    s = mw.SettingsDialog(w, w.cfg)
-    s.show()
+    # Settings shows the address rows and hides the this-PC rows, and saves nothing until you press Save.
+    s = w.settings
+    s.load()
+    w.go("settings")
     _pump(app, 0.2)
-    assert s.address.isVisible() and not s.cap.isVisible()
-    if out:
-        s.grab().save(f"{out}/settings.png")
-    s.where.setCurrentIndex(0)
+    assert s.isVisible() and s.address.isVisible() and not s.cap.isVisible() and not s.save_btn.isEnabled()
+    s.here.click()
     _pump(app, 0.2)
     assert not s.address.isVisible() and s.cap.isVisible() and s.share.isVisible()
-    s.where.setCurrentIndex(1)
+    assert s.save_btn.isEnabled() and w.cfg.server_mode == "remote"
+    s.undo_btn.click()
+    assert s.there.isChecked() and not s.dirty
+    used = []
+    monkeypatch.setattr(w, "_use_settings", lambda model, browser: used.append((model, browser)))
+    s.start_page.setText("https://example.com/")
+    s.max_steps.setValue(60)
+    s.save_btn.click()
+    assert used == [(False, True)] and w.cfg.start_page == "https://example.com/" and w.cfg.max_steps == 60
+    s.cap.setValue(10)
+    s.save_btn.click()
+    assert used[-1] == (True, False) and mw.Config.load().vram_cap_gb == 10
+    # Saved while a job runs: it waits for the job to finish.
+    w.set_state("working")
+    s.share.setChecked(True)
+    s.save_btn.click()
+    assert len(used) == 2
+    w.set_state("ready")
+    w._late_settings()
+    assert used[-1] == (True, False) and len(used) == 3
+    # That PC doesn't answer: nothing is saved.
+    monkeypatch.setattr(dialogs, "check_address", lambda a: (False, "Couldn't reach it."))
+    s.address.edit.setText("10.0.0.99")
+    s.save_btn.click()
+    assert w.cfg.server_address == "10.0.0.20" and "Couldn't reach" in s.address.result.text() and s.dirty
+    s.undo_btn.click()
+    w.go("drive")
 
     # Connected to the other PC: the top line says where the model is.
     w.server = w._make_server()
@@ -150,8 +176,6 @@ def test_other_pc_choice_and_settings(monkeypatch):
     assert w.run_btn.isEnabled()
     assert "Model on 10.0.0.20" in w.gpu.text() and "8.9 GB" in w.gpu.text()
     assert "Connected to 10.0.0.20" in w.status.text()
-    if out:
-        w.grab().save(f"{out}/main.png")
     w.close()
 
 
@@ -226,9 +250,6 @@ def test_clickable_pane_and_hand_over(monkeypatch):
     w._show_driver("you", "This page wants you to prove you're a person")
     _pump(app, 0.2)
     assert w.control_btn.text() == "Hand back" and "Your turn" in w.driver_bar.text()
-    out = os.environ.get("LBA_SHOT_DIR")
-    if out:
-        w.grab().save(f"{out}/turn.png")
     w._control_clicked()
     assert s.log[-1] == ("back",)
 
@@ -238,4 +259,63 @@ def test_clickable_pane_and_hand_over(monkeypatch):
     w._show_driver("idle", "")
     assert not w.control_btn.isVisible()
     w.browser = None
+    w.close()
+
+
+def test_pages_guide_and_problems(monkeypatch, tmp_path):
+    """The rail opens each page, the guide has a tip for each, and a problem stays up with its buttons."""
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    monkeypatch.setattr(mw, "gpu_info", lambda: None)
+    monkeypatch.setattr(mw.Config, "save", lambda self: None)
+    cfg = mw.Config(server_mode="remote", server_address="10.0.0.20",
+                    guide_done=["setup", "type", "run", "watch", "answer"])
+    monkeypatch.setattr(mw.Config, "load", classmethod(lambda cls: cfg))
+    w = mw.MainWindow()
+    w.show()
+    _pump(app)
+    assert "new layout" in w.guide.bubble.title.text()          # he used the old one
+    w.guide.bubble.button.click()
+    assert not w.guide.bubble.isVisible()
+    for key, page in w.pages.items():
+        w.rail.buttons[key].click()
+        _pump(app, 0.5)
+        assert page.isVisible() and w.guide.bubble.isVisible() == (key != "drive")
+        assert not w._guide_over_pane()
+    w.rail.guide_btn.click()
+    assert "new-look" not in [s.key for s in w.guide.steps]
+
+    w.rail.buttons["drive"].click()
+    tried = []
+    monkeypatch.setattr(w, "start_server", lambda: tried.append(1))
+    w._on_server_failed("Couldn't reach 10.0.0.20:11434.")
+    assert w.notice.isVisible() and w.retry_btn.isVisible() and "10.0.0.20" in w.notice.text.text()
+    buttons = {b.text(): b for b in w.notice.findChildren(mw.QPushButton) if b.isVisible()}
+    assert list(buttons) == ["Try again", "Change settings", "Close"]
+    buttons["Try again"].click()
+    assert tried and not w.notice.isVisible()
+
+    # Your turn: from any page, the browser comes up and the rail says so.
+    w.go("history")
+    w._show_driver("you", "This page wants you to prove you're a person")
+    assert w.rail.buttons["drive"].dot
+    w._on_turn("")
+    assert w.page == "drive"
+    w.close()
+
+
+def test_every_page_fits_a_laptop_screen(monkeypatch):
+    """A 1080p laptop at 125% leaves about 1536 x 784 for the window. Nothing may need more."""
+    app = _app()
+    monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
+    monkeypatch.setattr(mw, "gpu_info", lambda: None)
+    w = mw.MainWindow()
+    w.resize(1536, 784)
+    w.show()
+    for key, page in w.pages.items():
+        w.go(key)
+        _pump(app, 0.2)
+        need = page.minimumSizeHint()
+        assert need.height() <= page.height() and need.width() <= page.width(), (key, need, page.size())
+    assert (w.width(), w.height()) == (1536, 784)
     w.close()

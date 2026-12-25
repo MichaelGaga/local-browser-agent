@@ -4,7 +4,7 @@ window running one job per suburb without anyone pressing anything."""
 import csv
 from datetime import date
 
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication
 
 from lba import batch
 from lba.ui import main_window as mw
@@ -66,18 +66,17 @@ def test_batch_in_window(monkeypatch, tmp_path):
     shown = []
     monkeypatch.setattr(w, "show_answer", lambda: shown.append(w.answer_text))
 
-    def fake_exec(dlg):
-        assert dlg.places.count() == len(mw.quick_jobs.SUBURBS) - 1
-        dlg._tick_all(False)
-        assert not dlg.go.isEnabled()
-        for i in range(dlg.places.count()):
-            if dlg.places.item(i).text() in ("Robina", "Nerang"):
-                dlg.places.item(i).setCheckState(mw.Qt.Checked)
-        assert dlg.go.text() == "Start batch (2 suburbs)"
-        dlg.trade.setCurrentText("lawn mowing")
-        return QDialog.Accepted
-    monkeypatch.setattr(mw.BatchDialog, "exec", fake_exec)
-    w.start_batch()
+    # The Leads page: every suburb in view and ticked, pick two, type a trade, start.
+    page = w.leads
+    assert len(page.places) == len(mw.quick_jobs.SUBURBS) - 1 and page.go.isEnabled()
+    page.tick_all(False)
+    assert not page.go.isEnabled()
+    page.places["Robina"].setChecked(True)
+    page.places["Nerang"].setChecked(True)
+    assert page.go.text() == "Start batch (2 suburbs)" and page.go.isEnabled()
+    page.trade.setCurrentText("lawn mowing")
+    page.go.click()
+    assert w.page == "drive" and not page.go.isEnabled() and not page.now.isHidden()
     w.batch.sheet = batch.LeadsSheet("lawn mowing", tmp_path)
     assert "lawn+mowing+in+Nerang" in ran[-1] and len(ran) == 1
     w._on_job_done("Mat's Mowing and Maintenance | Mermaid Waters | +61 410 208 177", None)
@@ -87,4 +86,7 @@ def test_batch_in_window(monkeypatch, tmp_path):
     assert w.batch is None and len(shown) == 1
     assert shown[0].startswith("Batch done: lawn mowing in 2 suburbs. 2 new leads")
     assert w.run_dir == tmp_path and w.state == "ready"
+    assert page.now.isHidden() and page.go.isEnabled()
+    trade, count, _, path = batch.saved_sheets(tmp_path)[0]
+    assert (trade, count) == ("lawn mowing", 2) and path.name == "lawn mowing leads.csv"
     w.close()

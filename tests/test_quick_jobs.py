@@ -34,7 +34,7 @@ def test_saved_list():
     for i in range(qj.MAX_SAVED - 1):
         assert qj.add_saved(saved, f"job {i}")[0]
     ok, msg = qj.add_saved(saved, "one too many")
-    assert not ok and "Right-click" in msg
+    assert not ok and "Delete one" in msg
 
 
 def test_chips_in_window(monkeypatch):

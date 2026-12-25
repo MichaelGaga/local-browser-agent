@@ -1,0 +1,56 @@
+name: Screens
+
+# Runs every test, then opens the real app on Windows and photographs each page at 100% and 125%
+# scaling. The pictures are printed as text in the log. Only for look/** branches, or by hand.
+on:
+  push:
+    branches: ["look/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screens:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: Run every test
+        continue-on-error: true
+        id: tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONIOENCODING: utf-8
+        run: python -m pytest -q
+
+      - name: Screens at 100%
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python tools/screens.py 100
+
+      - name: Screens at 125%
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python tools/screens.py 125
+
+      - name: Did every test pass?
+        if: steps.tests.outcome != 'success'
+        run: exit 1

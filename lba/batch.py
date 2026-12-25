@@ -113,6 +113,20 @@ class LeadsSheet:
         return new
 
 
+def saved_sheets(folder: Path | None = None) -> list[tuple[str, int, date, Path]]:
+    """Every leads spreadsheet so far, newest first: (trade, how many leads, last added to, file)."""
+    out = []
+    for path in (folder or leads_dir()).glob("*leads.csv"):
+        trade = path.stem.removesuffix("leads").strip() or "leads"
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                count = sum(1 for _ in csv.DictReader(f))
+            out.append((path.stat().st_mtime, (trade, count, date.fromtimestamp(path.stat().st_mtime), path)))
+        except (OSError, ValueError, csv.Error):
+            continue
+    return [row for _, row in sorted(out, key=lambda x: x[0], reverse=True)]
+
+
 @dataclass
 class Batch:
     trade: str

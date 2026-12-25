@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 
 BLANK = re.compile(r"\{(\w+)(\|url)?\}")      # {area}, or {area|url} for inside a web address
-MAX_SAVED = 6
+MAX_SAVED = 8
 
 
 @dataclass(frozen=True)
@@ -120,6 +120,6 @@ def add_saved(saved: list, text: str) -> tuple[bool, str]:
     if any(s.get("text") == text for s in saved):
         return False, "That job is already saved."
     if len(saved) >= MAX_SAVED:
-        return False, f"You have {MAX_SAVED} saved jobs. Right-click one to delete it first."
+        return False, f"You have {MAX_SAVED} saved jobs. Delete one on the Jobs page first."
     saved.append({"title": short_title(text), "text": text})
-    return True, "Saved. It's in the quick jobs row now."
+    return True, "Saved. It's in your quick jobs now."

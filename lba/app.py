@@ -22,7 +22,8 @@ def selftest() -> int:
     node, cli = compute_driver_executable()
     assert os.path.exists(node) and os.path.exists(cli), "Playwright driver missing"
     assert resource("icon.png").exists(), "icon missing"
-    assert resource("fonts/Inter-Regular.otf").exists(), "font missing"
+    for name in ("fonts/Inter-Regular.otf", "fonts/Overpass-Bold.ttf", "chevron-down.png", "tick.png"):
+        assert resource(name).exists(), f"{name} missing"
     from .about import VERSION
     from .ui.main_window import MainWindow  # noqa: F401 - the whole window must import too
     from . import control
@@ -45,5 +46,5 @@ def main() -> int:
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(QIcon(str(resource("icon.png"))))
     win = MainWindow()
-    win.show()
+    win.showMaximized()
     return app.exec()
