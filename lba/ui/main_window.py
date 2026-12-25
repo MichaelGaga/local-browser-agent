@@ -168,6 +168,7 @@ class MainWindow(QMainWindow):
                       "settings": self.settings}
         self.stack = QStackedWidget()
         for page in self.pages.values():
+            page.setFocusPolicy(Qt.StrongFocus)
             self.stack.addWidget(page)
         body.addWidget(self.stack, 1)
         right.addLayout(body, 1)
@@ -180,6 +181,7 @@ class MainWindow(QMainWindow):
         fl.setContentsMargins(14, 0, 14, 0)
         fl.setSpacing(12)
         self.pill = theme.label("", "pill")
+        self.pill.setFixedHeight(24)
         self.status = one_line(theme.label("Starting"))       # long text never widens the window
         self.retry_btn = QPushButton("Try again")
         self.retry_btn.setObjectName("small")
@@ -187,7 +189,7 @@ class MainWindow(QMainWindow):
         self.retry_btn.hide()
         self.gpu = theme.label("")
         self.gpu.hide()                # shows once there's something to say
-        fl.addWidget(self.pill)
+        fl.addWidget(self.pill, 0, Qt.AlignVCenter)
         fl.addWidget(self.status, 1)
         fl.addWidget(self.retry_btn)
         fl.addWidget(self.gpu)
@@ -275,9 +277,9 @@ class MainWindow(QMainWindow):
                       "step's picture. Copy or save any of them. Open answer here brings it back.",
                       lambda: self.open_answer_btn, lambda: False, button="Got it"),
             GuideStep("page-jobs", "Every job you can run at a press",
-                      "Press a button to run one. Edit puts a saved job in the box so you can change it first. "
+                      "Press a button below to run one. Edit puts a saved job in the box so you can change it first. "
                       "To teach a new one by doing it yourself, press Record a new job.",
-                      lambda: self.jobs.saved_title, lambda: False, button="Got it", page="jobs"),
+                      lambda: self.jobs.record_btn, lambda: False, button="Got it", page="jobs"),
             GuideStep("page-leads", "Pick, then press Start batch",
                       "Choose the kind of business and the suburbs. It works through them by itself and "
                       "adds each lead to that trade's spreadsheet on the right.",
@@ -315,6 +317,7 @@ class MainWindow(QMainWindow):
         self.page = page
         self.rail.buttons[page].setChecked(True)
         self.stack.setCurrentWidget(self.pages[page])
+        self.pages[page].setFocus()           # not the first button on it, which would look picked
 
     def _dots(self) -> None:
         """The dots on the rail, so you can see from any page that something is going on."""
@@ -336,6 +339,8 @@ class MainWindow(QMainWindow):
         busy = state == "working"
         self.run_btn.setEnabled(state == "ready" and not self.recording)
         self.drive.set_busy(busy)
+        if busy:
+            self.drive.show_tab(1)
         self.job.setReadOnly(busy)
         self.retry_btn.setVisible(state == "error")
         self._enable_jobs()

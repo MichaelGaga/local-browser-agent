@@ -44,7 +44,11 @@ def describe(args: dict) -> str:
     if a == "key":
         return "Press " + "+".join(args.get("keys", []))
     if a in ("scroll", "hscroll"):
-        return f"Scroll {args.get('pixels', '')}"
+        try:                                  # Fara counts up as plus and down as minus
+            down = float(args.get("pixels", 0)) < 0
+        except (TypeError, ValueError):
+            return "Scroll"
+        return ("Scroll down" if down else "Scroll up") if a == "scroll" else "Scroll sideways"
     if a == "visit_url":
         return f"Open {args.get('url', '')}"
     if a == "web_search":

@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QRect, QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import (QColor, QDesktopServices, QGuiApplication, QIcon, QImage, QPainter, QPixmap,
+                           QTextBlockFormat, QTextCursor)
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QListView, QListWidget, QListWidgetItem,
                                QPushButton, QSizePolicy, QSplitter, QTextBrowser, QVBoxLayout, QWidget)
 
@@ -94,8 +95,6 @@ class AnswerPanel(QWidget):
         self.text.setOpenExternalLinks(True)
         self.text.setFont(theme.font(15))
         self.text.setMinimumWidth(260)
-        self.text.document().setDefaultStyleSheet(
-            f"a {{ color:{theme.BLUE}; }} p {{ margin-bottom:10px; }} li {{ margin-bottom:6px; }}")
         tl.addWidget(self.text, 1)
         copy = QPushButton("  Copy text")
         copy.setIcon(theme.icon("copy", theme.TEXT, 16))
@@ -127,10 +126,12 @@ class AnswerPanel(QWidget):
         self.strip.currentItemChanged.connect(self._pick)
         pl.addWidget(self.strip)
         buttons = []
-        for label, icon, slot in (("  Copy picture", "copy", self.copy_picture),
-                                  ("  Save picture", "save", self.save_picture),
-                                  ("  Open full size", "search", self.open_picture)):
+        for label, icon, slot, tip in (("  Copy", "copy", self.copy_picture, "Copy this picture"),
+                                       ("  Save", "save", self.save_picture, "Save this picture"),
+                                       ("  Full size", "search", self.open_picture, "Open this picture full size")):
             b = QPushButton(label)
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
             b.setIcon(theme.icon(icon, theme.TEXT, 16))
             b.clicked.connect(slot)
             buttons.append(b)
@@ -155,6 +156,7 @@ class AnswerPanel(QWidget):
         self.asked.setVisible(bool(job.strip()))
         self.chip.setText("  ·  ".join(bits))
         self.text.setMarkdown(answer or "_No answer came back._")
+        self._space_out()
 
         self.strip.clear()
         pictures: list[tuple[str, Path]] = []
@@ -168,8 +170,10 @@ class AnswerPanel(QWidget):
             pix = QPixmap(str(path))
             if pix.isNull():
                 continue
-            item = QListWidgetItem(QIcon(pix.scaled(224, 140, Qt.KeepAspectRatio, Qt.SmoothTransformation)),
-                                   caption.split(":")[0])
+            small = pix.scaled(224, 140, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            icon = QIcon(small)
+            icon.addPixmap(small, QIcon.Selected)          # keep its real colours when it's the picked one
+            item = QListWidgetItem(icon, caption.split(":")[0])
             item.setData(Qt.UserRole, str(path))
             item.setData(Qt.UserRole + 1, caption)
             item.setToolTip(caption)
@@ -180,6 +184,15 @@ class AnswerPanel(QWidget):
         else:
             self.picture.show_file(None)
             self.caption.setText("")
+
+    def _space_out(self):
+        """Room between the lines and paragraphs, so a long answer is easy to read."""
+        room = QTextBlockFormat()
+        room.setBottomMargin(9)
+        room.setLineHeight(125, QTextBlockFormat.ProportionalHeight.value)
+        cursor = QTextCursor(self.text.document())
+        cursor.select(QTextCursor.Document)
+        cursor.mergeBlockFormat(room)
 
     def _pick(self, item: Optional[QListWidgetItem], _prev=None):
         if not item:

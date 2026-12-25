@@ -74,7 +74,7 @@ class HistoryPage(QWidget):
         bl.addWidget(self.list, 1)
         self.count = theme.label("", "small")
         bl.addWidget(self.count)
-        box.setFixedWidth(350)
+        box.setFixedWidth(330)
         left.addWidget(box, 1)
         lay.addLayout(left)
 

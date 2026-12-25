@@ -72,7 +72,7 @@ class _Bubble(QFrame):
         """)
         self.setFixedWidth(330)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(6)
         self.counter = QLabel()
         self.counter.setStyleSheet("font-size:12px; font-weight:700;")
@@ -157,7 +157,8 @@ class Guide:
         self.bubble.text.setText(s.text)
         self.bubble.button.setVisible(bool(s.button))
         self.bubble.button.setText(s.button)
-        self.bubble.adjustSize()
+        w = self.bubble.width()
+        self.bubble.resize(w, self.bubble.layout().totalHeightForWidth(w))    # room for every wrapped line
         top_left = target.mapTo(self.window, QPoint(0, 0))
         r = target.rect().translated(top_left).adjusted(-6, -6, 6, 6)
         self.ring.setGeometry(r)

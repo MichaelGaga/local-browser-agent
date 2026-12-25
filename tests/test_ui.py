@@ -289,6 +289,7 @@ def test_pages_guide_and_problems(monkeypatch, tmp_path):
     tried = []
     monkeypatch.setattr(w, "start_server", lambda: tried.append(1))
     w._on_server_failed("Couldn't reach 10.0.0.20:11434.")
+    _pump(app, 0.2)
     assert w.notice.isVisible() and w.retry_btn.isVisible() and "10.0.0.20" in w.notice.text.text()
     buttons = {b.text(): b for b in w.notice.findChildren(mw.QPushButton) if b.isVisible()}
     assert list(buttons) == ["Try again", "Change settings", "Close"]
@@ -310,12 +311,14 @@ def test_every_page_fits_a_laptop_screen(monkeypatch):
     monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
     monkeypatch.setattr(mw, "gpu_info", lambda: None)
     w = mw.MainWindow()
-    w.resize(1536, 784)
     w.show()
+    w.setMaximumSize(1536, 784)
+    w.setMinimumSize(1536, 784)              # the test screen is smaller than a laptop's
     for key, page in w.pages.items():
         w.go(key)
         _pump(app, 0.2)
         need = page.minimumSizeHint()
         assert need.height() <= page.height() and need.width() <= page.width(), (key, need, page.size())
-    assert (w.width(), w.height()) == (1536, 784)
+    small = w.stack.minimumSizeHint()        # and it can still be made small enough to sit beside another window
+    assert small.width() <= 1060 - 104 - 28 and small.height() <= 560, small
     w.close()

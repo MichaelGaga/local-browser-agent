@@ -12,7 +12,8 @@ from typing import Optional
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QPainter, QPainterPath,
                            QPalette, QPen, QPixmap, QPolygonF)
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QListWidget, QStyle, QStyledItemDelegate, QVBoxLayout
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QListWidget, QPushButton, QStyle,
+                               QStyledItemDelegate, QVBoxLayout)
 
 from ..paths import resource
 
@@ -126,7 +127,7 @@ QPlainTextEdit, QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {{
     selection-background-color:{BLUE}; selection-color:white; }}
 QPlainTextEdit:focus, QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus {{
     border:2px solid {BLUE}; padding:6px 9px; }}
-QPlainTextEdit:read-only {{ background:{RAISED}; color:{MUTED}; }}
+QPlainTextEdit:read-only {{ color:{MUTED}; }}
 QLineEdit#addressBar {{ background:{RAISED}; border-color:{RAISED}; }}
 QLineEdit#addressBar:focus {{ background:{SURFACE}; border-color:{BLUE}; }}
 QTextBrowser#answer {{ background:transparent; border:none; padding:2px; font-size:15px; }}
@@ -168,11 +169,13 @@ QPushButton#tab {{ background:transparent; border:none; border-bottom:3px solid 
     padding:4px 2px 5px 2px; color:{MUTED}; font-family:{sign}; font-size:16px; font-weight:700; }}
 QPushButton#tab:hover {{ color:{TEXT}; }}
 QPushButton#tab:checked {{ color:{TEXT}; border-bottom-color:{BLUE}; }}
-QPushButton#choice {{ text-align:left; padding:12px 14px; border-radius:10px; }}
-QPushButton#choice:checked {{ border:2px solid {BLUE}; background:{tint(BLUE, 16)}; padding:11px 13px; }}
-QPushButton#tick {{ padding:6px 6px; font-weight:500; font-size:13px; }}
-QPushButton#tick:checked {{ background:{BLUE}; border-color:{BLUE}; color:white; font-weight:600; }}
-QPushButton#tick:checked:hover {{ background:{BLUE_DARK}; }}
+QPushButton#choice {{ border-radius:10px; }}
+QPushButton#choice:focus {{ border:2px solid #7F8A95; }}
+QPushButton#choice:checked {{ border:2px solid {BLUE}; background:{tint(BLUE, 16)}; }}
+QPushButton#tick {{ padding:6px 8px; font-weight:500; text-align:left; }}
+QPushButton#tick:focus {{ border:1px solid {ROAD}; }}
+QPushButton#tick:checked {{ background:{tint(BLUE, 22)}; border-color:{BLUE}; font-weight:600; }}
+QPushButton#tick:checked:hover {{ background:{tint(BLUE, 40)}; }}
 QPushButton#onSign {{ background:white; border:none; color:{TEXT}; font-family:{sign}; font-size:15px; font-weight:700;
     padding:8px 18px; }}
 QPushButton#onSign:hover {{ background:#E3E8EC; }}
@@ -240,6 +243,30 @@ def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
         lab.setObjectName(name)
     lab.setWordWrap(wrap)
     return lab
+
+
+def heading(text: str, under: str = "") -> QHBoxLayout:
+    """A page's name, with a few words about it on the same line. Buttons can be added after it."""
+    row = QHBoxLayout()
+    row.setSpacing(14)
+    row.addWidget(label(text, "h1"))
+    if under:
+        row.addWidget(label(under, "muted"), 0, Qt.AlignVCenter)
+    row.addStretch()
+    return row
+
+
+def tick_button(text: str, on: bool = False) -> QPushButton:
+    """A button that stays ticked, with the tick box showing which way it is."""
+    b = QPushButton("  " + text)
+    b.setObjectName("tick")
+    b.setCheckable(True)
+    b.setAccessibleName(text)
+    b.setCursor(Qt.PointingHandCursor)
+    b.toggled.connect(lambda v: b.setIcon(icon("boxon" if v else "box", BLUE if v else FAINT, 17)))
+    b.setIcon(icon("box", FAINT, 17))
+    b.setChecked(on)
+    return b
 
 
 # ---------- line icons, drawn so they stay sharp at any size ----------
@@ -328,6 +355,14 @@ def icon_pixmap(name: str, color: str = TEXT, size: int = 18) -> QPixmap:
     elif name == "record":
         p.setBrush(QColor(color))
         p.drawEllipse(QPointF(12, 12), 6, 6)
+    elif name in ("box", "boxon"):              # a tick box, empty and ticked
+        if name == "boxon":
+            p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(3, 3, 18, 18), 4, 4)
+        if name == "boxon":
+            p.setPen(QPen(QColor("white"), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(7.5, 12.5), QPointF(10.8, 15.8), QPointF(16.8, 8.8)]))
     elif name == "picture":
         p.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2, 2)
         p.drawPolyline(QPolygonF([QPointF(4, 17), QPointF(9.5, 11.5), QPointF(13, 15), QPointF(15.5, 12.5),

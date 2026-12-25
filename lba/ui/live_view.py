@@ -78,7 +78,8 @@ class LiveView(QWidget):
     def _paint_direct(self, r: QRect) -> None:
         """Windows draws Chrome on top of this spot."""
         sw, sh = self.thumb.size
-        x, y, w, h = winthumb.fit(sw, sh, r.width(), r.height())
+        x, _, w, h = winthumb.fit(sw, sh, r.width(), r.height())
+        y = 0                                       # any room left over goes under the page
         self._img_rect = QRect(x, y, w, h)
         at = self.mapTo(self.window(), QPoint(x, y))
         dpr = self.devicePixelRatioF()
@@ -127,7 +128,8 @@ class LiveView(QWidget):
             p.drawText(r.adjusted(40, 0, -40, 0), Qt.AlignCenter | Qt.TextWordWrap, self.message)
             return
         img = self.image.scaled(r.size() * self.devicePixelRatioF(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        x, y, w, h = winthumb.fit(img.width(), img.height(), r.width(), r.height())
+        x, _, w, h = winthumb.fit(img.width(), img.height(), r.width(), r.height())
+        y = 0
         self._img_rect = QRect(x, y, w, h)
         p.drawImage(self._img_rect, img)
 

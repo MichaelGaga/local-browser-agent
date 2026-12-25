@@ -4,7 +4,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..about import VERSION
@@ -271,6 +271,7 @@ class Stepper(QWidget):
         super().__init__()
         self.spin = spin
         spin.setAlignment(Qt.AlignCenter)
+        spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
         spin.setFixedWidth(96)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)

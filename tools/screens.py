@@ -163,6 +163,8 @@ def main() -> int:
     pump(3)
     shot("01-whats-new")
     w.guide.bubble.button.click()
+    if SCALE == "125":                         # the page tips are photographed at 100% only
+        w.cfg.guide_done += [s.key for s in w.guide.steps if s.page != "drive"]
     pump(1)
     check("Chrome itself is drawn in the pane", w.shot.direct)
     shot("02-drive-ready")
@@ -189,13 +191,17 @@ def main() -> int:
     shot("08-your-turn")
     w._show_driver("idle", "")
 
+    w.address.setText(SITE)
+    w._go_address()
+    pump(5)
     w.record_btn.click()
     pump(1.5)
-    w.browser.mouse("press", 0.5, 0.05)
-    w.browser.mouse("release", 0.5, 0.05)
+    w.browser.mouse("press", 0.31, 0.035)      # Wikipedia's search box
+    w.browser.mouse("release", 0.31, 0.035)
     pump(0.6)
     w.browser.type_text("Robina plumbers")
     shot("09-recording", 1.2)
+    check("typing is written down while recording", w.steps.count() == 3)
     modal("10-save-recording", lambda: (w.record_btn.click(), pump(4)))
     pump(1)
 

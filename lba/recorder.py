@@ -387,6 +387,8 @@ class Recorder:
         self.acts = [Act("open", value=page.url)] if real_page(page.url) else []
         self._last = time.monotonic()
         self.on = True
+        if self.acts:
+            self.on_event(self.acts[0])        # so the page you started on shows in the steps too
 
     def note(self, kind: str, value: str = "") -> None:
         """Things done from the app's own bar (an address, Back), which the page can't see."""

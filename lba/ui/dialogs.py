@@ -1,7 +1,7 @@
 """The pop-ups: the agent's question, a quick job's blanks, saving a recording, and where the model runs."""
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QCursor, QGuiApplication
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QPushButton, QVBoxLayout, QWidget)
 
@@ -29,6 +29,13 @@ def _buttons(left, *right) -> QHBoxLayout:
         if b is not None:
             row.addWidget(b)
     return row
+
+
+def _ask(text: str) -> QLabel:
+    """A form's label, level with the middle of its box."""
+    lab = theme.label(text, "field")
+    lab.setMinimumHeight(38)
+    return lab
 
 
 class AskDialog(QDialog):
@@ -96,7 +103,7 @@ class FillDialog(QDialog):
                 box = field = QLineEdit(b.default)
             box.setPlaceholderText(b.hint)
             box.textChanged.connect(self._check)
-            form.addRow(b.question, field)
+            form.addRow(_ask(b.question), field)
             self.boxes[b.name] = box
         lay.addLayout(form)
         cancel = QPushButton("Cancel")
@@ -140,11 +147,7 @@ class RecordingDialog(QDialog):
         self.chips = {}
         phrases = recorder.typed_phrases(acts)
         for i, phrase in enumerate(phrases):
-            chip = QPushButton(phrase)
-            chip.setCheckable(True)
-            chip.setCursor(Qt.PointingHandCursor)
-            chip.setObjectName("tick")
-            chip.setStyleSheet("padding:6px 14px;")
+            chip = theme.tick_button(phrase)
             chip.toggled.connect(lambda on, p=phrase: self._tap(p, on))
             self.chip_row.addWidget(chip, i // 5, i % 5)
             self.chips[phrase] = chip
@@ -165,8 +168,8 @@ class RecordingDialog(QDialog):
         self.question.setPlaceholderText("Optional: a question the model answers from the last page")
         self.question.setToolTip("After the steps, the model reads the last page once and answers this.\n"
                                  "Leave it empty and the replay just does the steps.")
-        form.addRow("Name", self.name)
-        form.addRow("Then ask", self.question)
+        form.addRow(_ask("Name"), self.name)
+        form.addRow(_ask("Then ask"), self.question)
         lay.addLayout(form)
         drop = QPushButton("Throw away")
         drop.setObjectName("danger")
@@ -207,6 +210,7 @@ class RecordingDialog(QDialog):
                 f"{b.question.rstrip('?')} (was “{b.default}”)" for b in self.rec.blanks))
         else:
             self.blank_note.setText("")
+        self.blank_note.setVisible(bool(self.rec.blanks))
         self._check()
 
     def _check(self, *_):
@@ -282,15 +286,44 @@ class AddressRow(QWidget):
         return self.ok
 
 
+class ChoiceButton(QPushButton):
+    """A big pick-one button: a round dot that fills in, a name, and what it means."""
+
+    def __init__(self, name: str, means: str):
+        super().__init__()
+        self.setObjectName("choice")
+        self.setAccessibleName(f"{name}. {means}")
+        self.setCheckable(True)
+        self.setAutoExclusive(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(64)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(46, 9, 14, 9)
+        lay.setSpacing(1)
+        for lab in (theme.label(name, "field"), theme.label(means, "small")):
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+            lay.addWidget(lab)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        dot = QRectF(16, self.height() / 2 - 9, 18, 18)
+        p.setPen(QPen(QColor(theme.BLUE if on else theme.FAINT), 2))
+        p.setBrush(QColor(theme.SURFACE))
+        p.drawEllipse(dot)
+        if on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.BLUE))
+            p.drawEllipse(dot.adjusted(4, 4, -4, -4))
+
+
 def where_choices() -> tuple[QPushButton, QPushButton]:
     """The two places the model can run, as big buttons where one is always picked."""
-    here = QPushButton("On this PC\nDownloads the model here (about 9 GB). Needs an NVIDIA card.")
-    there = QPushButton("On another PC on my network\nUses that PC's Ollama. This PC only runs the agent's browser.")
-    for b in (here, there):
-        b.setObjectName("choice")
-        b.setCheckable(True)
-        b.setAutoExclusive(True)
-    return here, there
+    return (ChoiceButton("On this PC", "Downloads the model here (about 9 GB). Needs an NVIDIA card."),
+            ChoiceButton("On another PC on my network",
+                         "Uses that PC's Ollama. This PC only runs the agent's browser."))
 
 
 class WhereDialog(QDialog):

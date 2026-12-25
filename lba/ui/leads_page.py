@@ -25,13 +25,8 @@ class LeadsPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
-        head = QHBoxLayout()
-        head.addWidget(theme.label("Leads", "h1"))
-        head.addSpacing(8)
-        head.addWidget(theme.label("Finds businesses on Google Maps with no website, one suburb after another. "
-                                   "Nobody is listed twice.", "muted"), 0, Qt.AlignBottom)
-        head.addStretch()
-        lay.addLayout(head)
+        lay.addLayout(theme.heading("Leads", "Finds businesses on Google Maps with no website, one suburb after "
+                                             "another. Nobody is listed twice."))
 
         self.now = QFrame()                        # shown while a batch runs
         self.now.setObjectName("notice")
@@ -90,11 +85,9 @@ class LeadsPage(QWidget):
         counts.setSpacing(6)
         self.count_btns = {}
         for n in ("3", "5", "10"):
-            b = QPushButton(n)
-            b.setObjectName("tick")
-            b.setCheckable(True)
+            b = theme.tick_button(n)
             b.setAutoExclusive(True)
-            b.setFixedSize(58, 36)
+            b.setFixedSize(70, 36)
             counts.addWidget(b)
             self.count_btns[n] = b
         self.count_btns["5"].setChecked(True)
@@ -118,12 +111,8 @@ class LeadsPage(QWidget):
         grid.setSpacing(6)
         self.places = {}
         for i, name in enumerate(quick_jobs.SUBURBS[1:]):        # every suburb, not "Gold Coast" itself
-            b = QPushButton(name)
-            b.setObjectName("tick")
-            b.setCheckable(True)
-            b.setChecked(True)
-            b.setMinimumHeight(34)
-            b.setCursor(Qt.PointingHandCursor)
+            b = theme.tick_button(name, on=True)
+            b.setMinimumHeight(36)
             b.toggled.connect(self._check)
             grid.addWidget(b, i // COLUMNS, i % COLUMNS)
             self.places[name] = b
