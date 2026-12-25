@@ -320,5 +320,5 @@ def test_every_page_fits_a_laptop_screen(monkeypatch):
         need = page.minimumSizeHint()
         assert need.height() <= page.height() and need.width() <= page.width(), (key, need, page.size())
     small = w.stack.minimumSizeHint()        # and it can still be made small enough to sit beside another window
-    assert small.width() <= 1060 - 104 - 28 and small.height() <= 560, small
+    assert small.width() <= 1120 - 104 - 28 and small.height() <= 600, small
     w.close()

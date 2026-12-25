@@ -85,9 +85,13 @@ class LeadsPage(QWidget):
         counts.setSpacing(6)
         self.count_btns = {}
         for n in ("3", "5", "10"):
-            b = theme.tick_button(n)
+            b = QPushButton(n)                     # one of three, so no tick box on these
+            b.setObjectName("tick")
+            b.setStyleSheet("text-align:center;")
+            b.setCheckable(True)
             b.setAutoExclusive(True)
-            b.setFixedSize(70, 36)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedSize(58, 36)
             counts.addWidget(b)
             self.count_btns[n] = b
         self.count_btns["5"].setChecked(True)

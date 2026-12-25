@@ -136,8 +136,8 @@ def main() -> int:
         img.save(buf, "JPG", 90)
         text = base64.b64encode(bytes(buf.data())).decode()
         print(f"==PICTURE {SCALE}-{name}.jpg==")
-        for i in range(0, len(text), 3000):
-            print("==B64 " + text[i:i + 3000])
+        for i in range(0, len(text), 1000):        # short lines, sent as they go, so the log drops none
+            print("==B64 " + text[i:i + 1000], flush=True)
         print("==END==", flush=True)
         return img
 

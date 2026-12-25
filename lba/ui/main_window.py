@@ -114,7 +114,7 @@ class MainWindow(QMainWindow):
         self.quick_chips = []
 
         self.setWindowTitle(f"{APP_NAME}  ·  {VERSION}")
-        self.setMinimumSize(1060, 620)
+        self.setMinimumSize(1120, 660)
         self.resize(1400, 860)
         theme.apply(QApplication.instance())
         self.setStyleSheet(theme.stylesheet())
