@@ -213,6 +213,11 @@ def main() -> int:
         if page == "history":
             check("the job that just ran is at the top of History", "Coomera" in w.history.panel.text.toPlainText())
         del img
+    w.go("leads")
+    w.leads.trade.showPopup()
+    shot("12b-leads-list-open")
+    w.leads.trade.hidePopup()
+    w.go("settings")
     w.settings.here.click()
     shot("15-settings-this-pc")
     w.settings.load()

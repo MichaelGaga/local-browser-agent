@@ -337,7 +337,7 @@ class MainWindow(QMainWindow):
         if text:
             self.say(text)
         busy = state == "working"
-        self.run_btn.setEnabled(state == "ready" and not self.recording)
+        self.run_btn.setEnabled(state == "ready" and not self.recording and self.batch is None)
         self.drive.set_busy(busy)
         if busy:
             self.drive.show_tab(1)
@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
         self._enable_jobs()
 
     def _enable_jobs(self) -> None:
-        busy = self.state == "working" or self.recording
+        busy = self.state == "working" or self.recording or self.batch is not None
         for chip in self.quick_chips:
             chip.setEnabled(not busy)
         self.record_btn.setEnabled(self.recording or (not busy and self.browser is not None))
@@ -506,7 +506,10 @@ class MainWindow(QMainWindow):
             self.browser.close()
             self.browser = None
             self.shot.session = None
+            self.looking = False
+            self._last_frame = None
             self.shot.show_message("The browser is closed")
+            self._show_sign()
         self._enable_jobs()
 
     def _on_browser_failed(self, err: str):
@@ -666,7 +669,7 @@ class MainWindow(QMainWindow):
                      recorder.safe_name(title)[:30]), None)
 
     def can_run_again(self, run: history.PastRun) -> bool:
-        if self.state == "working" or self.recording:
+        if self.state == "working" or self.recording or self.batch is not None:
             return False
         return self._recording_named(run.recording) is not None if run.recording else bool(run.job)
 

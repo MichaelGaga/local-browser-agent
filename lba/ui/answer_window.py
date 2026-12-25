@@ -254,6 +254,8 @@ class AnswerWindow(AnswerPanel):
         self.lay.addLayout(foot)
         room = self.screen().availableGeometry() if self.screen() else None
         self.resize(min(1240, room.width() - 60) if room else 1240, min(780, room.height() - 60) if room else 780)
+        if room:
+            self.move(room.center() - self.rect().center())
 
     def show_result(self, *a, **kw):
         super().show_result(*a, **kw)
