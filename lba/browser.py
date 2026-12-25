@@ -58,7 +58,11 @@ async def size_window(context, page) -> None:
 
 
 def make_env(cfg: Config):
-    from fara.environments.playwright import PlaywrightEnvironment
+    try:
+        from fara.environments.playwright import PlaywrightEnvironment
+    except ImportError as e:                    # a clash while loading; what did load stays loaded
+        log.warning("Loading the agent again: %s", e, exc_info=True)
+        from fara.environments.playwright import PlaywrightEnvironment
 
     chrome = find_chrome()
 
@@ -144,6 +148,7 @@ class BrowserSession:
             self.feed = LiveFeed(self.env, self.on_frame, width=VIEW_W, height=VIEW_H)
             self.feed.start()
         except Exception as e:
+            log.exception("The browser didn't open")
             self.error = _plain(e)
             self.ready.set()
             self.on_failed(self.error)

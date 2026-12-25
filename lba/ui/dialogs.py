@@ -2,13 +2,14 @@
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QPushButton, QVBoxLayout, QWidget)
 
 from .. import quick_jobs, recorder, remote
 from ..config import OLLAMA_AGENT_NAME, Config
 from ..remote import RemoteError
 from . import theme
+from .widgets import pick_or_type
 
 
 def _body(dialog: QDialog) -> QVBoxLayout:
@@ -92,11 +93,7 @@ class FillDialog(QDialog):
         self.boxes = {}
         for b in job.blanks:
             if b.choices:
-                pick = QComboBox()
-                pick.setEditable(True)            # a list to pick from, or type your own
-                pick.addItems(b.choices)
-                pick.setMaxVisibleItems(15)
-                pick.setCurrentText(b.default)
+                pick = pick_or_type(b.choices, b.default)
                 box = pick.lineEdit()
                 field = pick
             else:

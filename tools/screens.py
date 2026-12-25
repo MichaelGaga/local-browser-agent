@@ -23,14 +23,14 @@ HOME = Path(tempfile.mkdtemp(prefix="lba-screens-"))
 os.environ["LBA_HOME"] = str(HOME)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QBuffer, QIODevice, QTimer  # noqa: E402
-from PySide6.QtGui import QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
 from lba import batch, history, recorder  # noqa: E402
 from lba.config import Config  # noqa: E402
 from lba.dates import stamp  # noqa: E402
 from lba.paths import browsers_dir, leads_dir, runs_dir  # noqa: E402
+
+from PySide6.QtCore import QBuffer, QIODevice, QTimer  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 SITE = "https://en.wikipedia.org/wiki/Coomera,_Queensland"
 JOB = "Go to Wikipedia's page about Coomera, Queensland and tell me which council it's in and its population."

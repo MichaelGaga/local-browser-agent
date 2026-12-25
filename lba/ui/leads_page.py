@@ -4,13 +4,13 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QProgressBar, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QProgressBar, QPushButton, QScrollArea,
                                QVBoxLayout, QWidget)
 
 from .. import batch, quick_jobs
 from ..paths import leads_dir
 from . import theme
-from .widgets import one_line
+from .widgets import one_line, pick_or_type
 
 COLUMNS = 4
 
@@ -64,11 +64,7 @@ class LeadsPage(QWidget):
         box, bl = theme.card(spacing=10)
         row = QHBoxLayout()
         row.setSpacing(10)
-        self.trade = QComboBox()
-        self.trade.setEditable(True)
-        self.trade.addItems(quick_jobs.TRADES)
-        self.trade.setMaxVisibleItems(15)
-        self.trade.setCurrentText("plumbers")
+        self.trade = pick_or_type(quick_jobs.TRADES, "plumbers")
         self.trade.setMinimumWidth(200)
         self.trade.lineEdit().textChanged.connect(self._check)
         left = QVBoxLayout()

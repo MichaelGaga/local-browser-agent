@@ -4,7 +4,7 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from ..about import VERSION
@@ -287,6 +287,17 @@ class Stepper(QWidget):
             if step < 0:
                 row.addWidget(spin)
         row.addStretch()
+
+
+def pick_or_type(choices, text: str) -> QComboBox:
+    """A list to pick from, or type your own. It opens on what's in the box."""
+    box = QComboBox()
+    box.setEditable(True)
+    box.addItems(choices)
+    box.setMaxVisibleItems(15)
+    box.setCurrentIndex(box.findText(text))
+    box.setCurrentText(text)
+    return box
 
 
 def one_line(lab: QLabel) -> QLabel:
