@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -30,7 +31,7 @@ LEADS = Path.home() / "Documents" / "Local Browser Agent leads"
 PAGE_W, PAGE_H = 1440, 900                    # the page's size, as in lba/browser.py
 MODEL_PORT = 18080
 desk = Desktop(backend="uia")
-notes = []
+app = model = None                            # the app and the stand-in model, while they run
 
 BIG = "position:absolute;left:100px;width:500px;height:60px;font-size:22px;"
 PAGES = {
@@ -70,7 +71,7 @@ def reply(messages) -> str:
     if where:
         area = where.group(1).replace("+", " ")
         return call("The list is read.", action="terminate", status="success",
-                    answer=f"Pretend Plumbing {area} | {area} | 0400 00{sum(map(ord, area)) % 10000:04d}\nNo Phone {area} | {area} | not shown")
+                    answer=f"Pretend Plumbing {area} | {area} | 0400 00{ord(area[0]):04d}\nNo Phone {area} | {area} | not shown")
     if "buy" in job:
         if turn == 0:
             return call("This would spend money, so I must ask.", action="ask_user_question",
@@ -234,11 +235,12 @@ def rows(path: Path) -> list:
 
 # ---------- every page, with a stand-in model ----------
 
-def everything(exe: str) -> None:
+def first_open() -> None:
+    global app, model
     assert not DATA.exists(), "not a clean PC"
     model = serve(reply, MODEL_PORT)
 
-    app = App(exe)
+    app = App(EXE)
     where = app.pop_up("Where does the model run?")
     picture("01-first-open")
     app.press("On another PC", where)
@@ -251,6 +253,8 @@ def everything(exe: str) -> None:
     picture("02-ready")
     app.press("Hide guide")
 
+
+def typed_early() -> None:
     app.type_in(app.box("Address"), SITE_URL.removeprefix("http://"))         # the browser is still opening
     keyboard.send_keys("{ENTER}")
     wait(lambda: app.box("Address").get_value().startswith("http://localhost"), "the page typed while it opened", 40)
@@ -258,6 +262,8 @@ def everything(exe: str) -> None:
     picture("03-localhost")
     ok("an address typed while the browser is opening isn't lost")
 
+
+def a_job() -> None:
     app.job("Find the opening hours at http://pretend.cafe")
     app.press("Take control", seconds=30)
     app.wait_says("You're driving")
@@ -266,6 +272,8 @@ def everything(exe: str) -> None:
     app.answer("7 am to 2 pm", 120)
     ok("a job runs, hands over and back, and gives its answer")
 
+
+def asks_first() -> None:
     app.job("Please buy a flat white")
     ask = app.pop_up("The agent needs your OK", 60)
     keyboard.send_keys("{ENTER}")
@@ -276,6 +284,8 @@ def everything(exe: str) -> None:
     app.answer("Bought one flat white")
     ok("it asks before buying, and a stray Enter doesn't say yes")
 
+
+def saved_job() -> None:
     app.type_in(app.box("Job for the agent"), "Find the hours again at http://pretend.cafe")
     app.press("Save this job")
     app.press("Jobs")
@@ -285,6 +295,8 @@ def everything(exe: str) -> None:
     app.answer("7 am to 2 pm", 120)
     ok("a saved job runs from the Jobs page")
 
+
+def recording() -> None:
     app.type_in(app.box("Address"), SITE_URL)
     keyboard.send_keys("{ENTER}")
     time.sleep(2)
@@ -314,6 +326,8 @@ def everything(exe: str) -> None:
         app.press("Jobs")
     ok("a job shown once is recorded and replays, twice in a row")
 
+
+def leads() -> None:
     app.press("Leads")
     app.press("Untick all")
     for place in ("Coomera", "Nerang", "Robina"):
@@ -335,6 +349,8 @@ def everything(exe: str) -> None:
     assert held < 6 and len(got) == 6 and not list(LEADS.glob("*waiting*")), (held, got)
     ok(f"a batch keeps going with its spreadsheet open, and all {len(got)} leads are in it after ({held} were before)")
 
+
+def history_page() -> None:
     app.press("History")
     runs = [p for p in (DATA / "runs").iterdir() if (p / "run.json").exists()]
     app.wait_says(f"{len(runs)} jobs")
@@ -348,6 +364,8 @@ def everything(exe: str) -> None:
     app.wait_says(f"of {len(runs) - 1} jobs")
     ok("History finds a job and deletes it")
 
+
+def settings() -> None:
     app.press("Settings")
     app.press("More")
     picture("12-settings")
@@ -357,6 +375,8 @@ def everything(exe: str) -> None:
     assert config()["max_steps"] == 45, config()["max_steps"]
     ok("Settings asks before you leave with changes, and saves them")
 
+
+def chrome_closed() -> None:
     pids = our_chrome()
     assert pids, "the app's Chrome wasn't found"
     for pid in pids:
@@ -373,10 +393,15 @@ def everything(exe: str) -> None:
     app.answer("7 am to 2 pm", 120)
     ok("Chrome being closed is noticed, and the next job opens it again and runs by itself")
 
+
+def updates() -> None:
     app.press("Check for")
     app.wait_says("newest Local Browser Agent", 30)
     ok("Check for updates answers")
 
+
+def close_and_reopen() -> None:
+    global app, model
     model.shutdown()
     model.server_close()
     app.close()
@@ -384,7 +409,7 @@ def everything(exe: str) -> None:
     assert not our_chrome(), "Chrome was left running"
     ok("closing the app leaves nothing running")
 
-    app = App(exe)
+    app = App(EXE)
     app.wait_says("Couldn't use the other PC's model", 60)
     assert app.says("Couldn't reach 127.0.0.1")
     picture("14-other-pc-off")
@@ -400,15 +425,35 @@ def everything(exe: str) -> None:
     ok("with the other PC off it says so, Try again works, and everything is still there")
 
 
+def everything() -> None:
+    first_open()
+    bad = []
+    for part in (typed_early, a_job, asks_first, saved_job, recording, leads, history_page, settings, chrome_closed,
+                 updates, close_and_reopen):
+        try:
+            part()
+        except Exception as e:  # noqa: BLE001 - see how the rest does too
+            bad.append(part.__name__)
+            traceback.print_exc(file=sys.stdout)
+            print(f"CHECK FAIL {part.__name__}: {e}", flush=True)
+            picture(f"zz-{part.__name__}")
+            for name in ("Answer", "The agent needs your OK", "Save your recording", "My recording",
+                         "Save your settings?"):
+                if not app.no_pop_up(name):
+                    app.pop_up(name).close()
+    assert not bad, bad
+
+
 # ---------- the real Fara model ----------
 
-def real(exe: str) -> None:
+def real() -> None:
+    global app
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "config.json").write_text(json.dumps({
         "server_mode": "remote", "server_address": "127.0.0.1", "start_page": SITE_URL, "max_steps": 10,
         "remote_model": os.environ.get("FARA", "hf.co/bartowski/Fara1.5-4B-GGUF:Q4_K_M"),
         "guide_done": ["setup", "type", "run", "watch", "answer", "new-look"]}))
-    app = App(exe)
+    app = App(EXE)
     started = time.monotonic()
     wait(lambda: app.says("Connected to") or app.says("Needs attention"), "the model", 3000)
     picture("r1-connected")
@@ -439,9 +484,8 @@ def real(exe: str) -> None:
 
 
 def main() -> int:
-    exe, kind = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else ""
     try:
-        (real if kind == "real" else everything)(exe)
+        real() if "real" in sys.argv[2:] else everything()
     except BaseException as e:  # noqa: BLE001 - show what was on the screen
         print(f"CHECK FAIL {type(e).__name__}: {e}", flush=True)
         picture("zz-when-it-failed")
@@ -454,6 +498,7 @@ def main() -> int:
 
 site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
 SITE_URL = f"http://localhost:{site.server_port}/"
+EXE = sys.argv[1]
 if __name__ == "__main__":
     threading.Thread(target=site.serve_forever, daemon=True).start()
     sys.exit(main())
