@@ -28,6 +28,21 @@ can see pictures. If Ollama can't run Fara's vision part, run this app on that P
 pick **This PC**, tick **Share this PC's model on my network**, and on the laptop use the
 address it shows (it ends in `:5077`).
 
+## Tested end to end (0.6.1)
+
+A full review of the code, then the installed app used start to finish with real clicks (`tools/full_run.py`, run
+by the "Full run" workflow), and once more with the real Fara model. What changed:
+
+- Leads: a spreadsheet open in Excel no longer stops a batch. The new leads wait beside it and go in by themselves
+  once it's closed.
+- Sign-in pop-ups ("Continue with Google") show in the app and hand back to the page behind them.
+- Recording never writes down a password, a one-time code or a card number.
+- If the agent's browser closes, the app says so and has an "Open it again" button. A job or an address given while
+  it's still opening starts by itself.
+- A stray Enter no longer says yes when the agent asks before buying or sending something.
+- `localhost` and addresses on your own network open as pages, not as a web search.
+- Settings are saved so a crash can't wipe them, and a damaged file is kept as `config.damaged.json`.
+
 ## New look (0.6.0)
 
 Five pages down the left side instead of one crowded window. Everything from before is still here.
