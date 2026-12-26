@@ -21,6 +21,7 @@ def _window(monkeypatch):
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
     monkeypatch.setattr(mw, "gpu_info", lambda: None)
+    monkeypatch.setattr(mw.Config, "save", lambda self: None)            # leave the guide as it was
     return mw.MainWindow()
 
 
@@ -81,7 +82,6 @@ def test_an_old_connection_attempt_cannot_speak_over_the_new_one(monkeypatch):
 
         def stop(self):
             pass
-    monkeypatch.setattr(mw.Config, "save", lambda self: None)
     w.cfg.server_mode, w.server = "remote", Slow()
     w.start_server()
     w.server = Quick()
@@ -154,7 +154,6 @@ def test_passwords_are_never_written_down():
 
 def test_a_job_pressed_early_runs_once_the_browser_is_open(monkeypatch):
     w = _window(monkeypatch)
-    monkeypatch.setattr(mw.Config, "save", lambda self: None)
 
     class Browser:
         ready, is_open, error = threading.Event(), False, ""

@@ -106,7 +106,8 @@ def main() -> int:
           on_page("Shop") and text("#who") == "Signed in as Mike", s.env._page.url)
     click(300, 230)
     check("a link to a new tab shows the new tab", on_page("Other"))
-    check("and only one tab is left open", wait(lambda: len(s.env._context.pages) == 1, 4))
+    check("and only one tab is left open", wait(lambda: len(s.env._context.pages) == 1, 4),
+          [p.url for p in s.env._context.pages])
 
     s.go_to(here + "/form")
     on_page("Form")
@@ -126,7 +127,8 @@ def main() -> int:
     wait_open(two, 60)
     check("a second copy of the app says the first is open", "already open in another copy" in two.error, two.error)
     two.close()
-    check("and the first copy still works", wait(lambda: title() == "Form"))
+    check("and the first copy still works, undisturbed",
+          wait(lambda: title() == "Form") and len(s.env._context.pages) == 1)
 
     ended = []
 

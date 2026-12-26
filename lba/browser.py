@@ -15,6 +15,7 @@ import re
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import quote_plus
 
@@ -75,6 +76,27 @@ def web_address(text: str) -> str:
     return "https://" + text
 
 
+IN_USE = "The agent's browser is already open in another copy of this app. Close that one first."
+
+
+async def _free_to_open(profile: Path, secs: float = 6.0) -> None:
+    """Chrome holds a file in its profile while it's open. A second Chrome on the same profile doesn't start:
+    it opens a window in the first one and leaves. So look first, and give one that's just closing a moment."""
+    end = time.monotonic() + secs
+    while True:
+        try:
+            if not (profile / "lockfile").exists():
+                return
+            with open(profile / "lockfile", "r+b"):
+                return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise RuntimeError(IN_USE) from None
+        await asyncio.sleep(0.3)
+
+
 def make_env(cfg: Config):
     try:
         from fara.environments.playwright import PlaywrightEnvironment
@@ -92,6 +114,7 @@ def make_env(cfg: Config):
             kw = dict(headless=False, args=args, viewport={"width": VIEW_W, "height": VIEW_H})
             if chrome:
                 kw["executable_path"] = chrome
+            await _free_to_open(Path(self.config.browser_data_dir))
             self._context = await self._playwright.chromium.launch_persistent_context(
                 self.config.browser_data_dir, **kw)
             pages = self._context.pages
@@ -238,7 +261,7 @@ class BrowserSession:
         if not self.control.you_drive or page is getattr(self.env, "_page", None):
             return
         try:
-            if await page.opener() is not None:       # a sign-in pop-up: the page behind it waits for its answer
+            if await self._answers_to(page):          # a sign-in pop-up: the page behind it waits for its answer
                 self._openers[page] = self.env._page
                 self.env._page = page
             else:
@@ -246,6 +269,14 @@ class BrowserSession:
             await self.env._controller.on_new_page(page)
         except Exception:
             pass
+
+    @staticmethod
+    async def _answers_to(page) -> bool:
+        """True when the page that opened this one is still waiting to hear from it."""
+        try:
+            return await page.evaluate("!!window.opener")
+        except Exception:                             # still loading: keep both, closing one could break a sign-in
+            return True
 
     async def _page_closed(self, gone) -> None:
         """The page on show closed itself, as sign-in pop-ups do: go back to the one behind it."""
@@ -392,8 +423,8 @@ def _plain(e: Exception) -> str:
     text = f"{type(e).__name__}: {e}"
     if "Executable doesn't exist" in text:
         return "The agent's browser isn't installed. Run setup again."
-    if any(k in text for k in ("ProcessSingleton", "user data directory is already in use", "existing browser session")):
-        return "The agent's browser is already open in another copy of this app. Close that one first."
+    if IN_USE in text or "ProcessSingleton" in text or "user data directory is already in use" in text:
+        return IN_USE
     return "The browser didn't open: " + text
 
 
