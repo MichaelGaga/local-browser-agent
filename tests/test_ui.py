@@ -86,7 +86,8 @@ def test_window_flow(tmp_path, monkeypatch):
     assert aw.picture.image is not None and aw.picture.image.pixelColor(10, 10).red() > 150
     aw.strip.setCurrentRow(1)
     assert aw.caption.text().startswith("Step 2") and aw.picture.image.pixelColor(10, 10).blue() > 120
-    assert w.answer_took.text() in ("Took 1 min 23 sec", "Took 1 min 24 sec") and "took 1 min 23 sec" in aw.chip.text()
+    took = w.answer_took.text()
+    assert took in ("Took 1 min 23 sec", "Took 1 min 24 sec") and took.lower() in aw.chip.text()
     aw.copy_text()
     assert "Rain 0 mm" in app.clipboard().text()
     aw.close()
