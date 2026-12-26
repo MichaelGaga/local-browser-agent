@@ -75,6 +75,7 @@ class DrivePage(QWidget):
         nav.addSpacing(5)
         self.address = QLineEdit()
         self.address.setObjectName("addressBar")
+        self.address.setAccessibleName("Address")
         self.address.setPlaceholderText("Type an address or a search and press Enter")
         self.address.addAction(theme.icon("search", theme.MUTED, 16), QLineEdit.LeadingPosition)
         self.address.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -101,6 +102,7 @@ class DrivePage(QWidget):
         lay.addWidget(self.bar)
 
         self.shot = LiveView()
+        self.shot.setAccessibleName("The browser's page")
         lay.addWidget(self.shot, 1)
         return self.frame
 
@@ -132,6 +134,7 @@ class DrivePage(QWidget):
         self.job = JobBox(lambda: self.run_btn.click())
         self.job.setPlaceholderText("Say what to do in plain words, e.g. Go to bom.gov.au and tell me "
                                     "tomorrow's Gold Coast forecast")
+        self.job.setAccessibleName("Job for the agent")
         self.job.setFixedHeight(92)
         jl.addWidget(self.job)
         row = QHBoxLayout()
@@ -176,6 +179,7 @@ class DrivePage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.quick_box)
         self.steps = theme.StepList("Each step the agent takes shows up here. Click one to see what it saw.")
+        self.steps.setAccessibleName("Steps")
         self.work.addWidget(scroll)
         self.work.addWidget(self.steps)
         wl.addWidget(self.work, 1)

@@ -21,11 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def one() -> int:
     """One start, the way app.main does it, up to the moment Chrome would open."""
     sys.path.insert(0, str(ROOT))
-    from http.server import ThreadingHTTPServer
-
     from tools import screens
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), screens.Model)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = screens.serve(screens.reply)
     screens.seed(srv.server_port)
     from lba import browser
     done, bad = threading.Event(), []

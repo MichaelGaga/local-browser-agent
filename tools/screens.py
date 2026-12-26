@@ -6,15 +6,12 @@ seen on a real screen worked: Chrome drawn in the pane, and gone when another pa
 """
 
 import base64
-import json
 import os
 import sys
 import tempfile
-import threading
 import time
 import traceback
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SCALE = sys.argv[1] if len(sys.argv) > 1 else "100"
@@ -27,6 +24,7 @@ from lba import batch, history, recorder  # noqa: E402
 from lba.config import Config  # noqa: E402
 from lba.dates import stamp  # noqa: E402
 from lba.paths import browsers_dir, leads_dir, runs_dir  # noqa: E402
+from tools.stand_in import call, serve  # noqa: E402
 
 from PySide6.QtCore import QBuffer, QIODevice, QTimer  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
@@ -38,10 +36,6 @@ ANSWER = ("**Coomera is in the City of Gold Coast.**\n\n- **Council:** City of G
           "- **State:** Queensland, Australia\n\nThe page lists the latest census population in the box on the right.")
 
 
-def call(thought, **args):
-    return thought + "\n<tool_call>\n" + json.dumps({"name": "computer_use", "arguments": args}) + "\n</tool_call>"
-
-
 REPLIES = [call("I'll open the Wikipedia page for Coomera directly.", action="visit_url", url=SITE),
            call("The page is open. The facts are in the box on the right, so I'll scroll down a little.",
                 action="scroll", pixels=-400, coordinate=[700, 500]),
@@ -51,34 +45,10 @@ REPLIES = [call("I'll open the Wikipedia page for Coomera directly.", action="vi
 turn = {"n": 0, "wait": 4.0}
 
 
-class Model(BaseHTTPRequestHandler):
-    """Answers like a llama.cpp server that runs Fara."""
-
-    def log_message(self, *a):
-        pass
-
-    def _send(self, body, code=200):
-        out = json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-
-    def do_GET(self):
-        self._send({"data": [{"id": "Fara1.5-9B"}]} if self.path == "/v1/models" else {}, 200 if "v1" in self.path else 404)
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if "What colour" in json.dumps(body):
-            text = "Red"
-        else:
-            time.sleep(turn["wait"])
-            text = REPLIES[min(turn["n"], len(REPLIES) - 1)]
-            turn["n"] += 1
-        self._send({"id": "x", "object": "chat.completion", "created": 0, "model": "m",
-                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+def reply(_messages) -> str:
+    time.sleep(turn["wait"])
+    turn["n"] += 1
+    return REPLIES[min(turn["n"], len(REPLIES)) - 1]
 
 
 def seed(port: int) -> None:
@@ -112,8 +82,7 @@ def seed(port: int) -> None:
 
 
 def main() -> int:
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = serve(reply)
     seed(srv.server_port)
     from lba.ui import dialogs, main_window as mw
 

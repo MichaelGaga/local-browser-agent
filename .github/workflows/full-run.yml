@@ -1,0 +1,80 @@
+name: Full run
+
+# Installs the app on a clean Windows PC and uses it like a person would, with real clicks: every page with a
+# stand-in for the model, and one job with the real Fara model in Ollama (slow here, there's no graphics card).
+# Run by hand with "live" ticked, it uses the installer on the public release.
+on:
+  push:
+    branches: ["full-run/**"]
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Use the installer on the public release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  use-it:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [stand-in, real]
+    runs-on: windows-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pywinauto Pillow
+
+      - name: Get the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIVE: ${{ inputs.live }}
+        run: |
+          if ($env:LIVE -eq "true") {
+            gh release download latest --pattern "*.exe" --dir dist
+          } else {
+            python -m pip install -r requirements.txt pyinstaller
+            pyinstaller --noconfirm --clean --log-level WARN browser_agent.spec
+            $ver = (Select-String -Path lba\about.py -Pattern 'VERSION = "([0-9.]+)').Matches[0].Groups[1].Value
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+            & $iscc /Q "/DAppVer=$ver" installer\LocalBrowserAgent.iss
+          }
+          $p = Start-Process dist\Local-Browser-Agent-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Install failed with code $($p.ExitCode)" }
+
+      - name: Start Ollama
+        if: matrix.model == 'real'
+        timeout-minutes: 15
+        run: |
+          curl.exe -sSLo "$env:RUNNER_TEMP\ollama.zip" https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip
+          Expand-Archive "$env:RUNNER_TEMP\ollama.zip" "$env:RUNNER_TEMP\ollama"
+          Start-Process "$env:RUNNER_TEMP\ollama\ollama.exe" -ArgumentList "serve" -WindowStyle Hidden
+          Start-Sleep 5
+          & "$env:RUNNER_TEMP\ollama\ollama.exe" --version
+          Get-PSDrive C, D | Select-Object Name, Free
+
+      - name: Use the app
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { }
+          python tools/full_run.py "$env:LOCALAPPDATA\Programs\Local Browser Agent\Local Browser Agent.exe" ${{ matrix.model == 'real' && 'real' || '' }}
