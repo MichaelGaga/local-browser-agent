@@ -50,6 +50,7 @@ def took_words(secs: float) -> str:
     return f"{h} hr {m} min" if m else f"{h} hr"
 
 
+NO_BROWSER = "The browser isn't open"
 PILL = {"setup": (theme.YELLOW, "Setting up"), "loading": (theme.YELLOW, "Loading model"),
         "ready": (theme.GREEN, "Ready"), "working": (theme.BLUE, "Working"),
         "error": (theme.RED, "Needs attention")}
@@ -434,6 +435,8 @@ class MainWindow(QMainWindow):
         """Opens the shared browser (once). It stays open between jobs."""
         if self.browser is not None:
             return
+        if self.notice.title.text() == NO_BROWSER:
+            self.notice.done()
         b = self.bridge
         self.shot.show_message("Opening the browser")
         self.browser = BrowserSession(self.cfg, on_frame=b.frame.emit, on_driver=b.driver.emit,
@@ -528,6 +531,7 @@ class MainWindow(QMainWindow):
         self.close_browser()                  # a running job ends with it, and says why
         self.shot.show_message(err)
         self.say(err)
+        self.notice.problem(NO_BROWSER, err, [("Open it again", self.open_browser)])
 
     def start_server(self):
         self.open_browser()

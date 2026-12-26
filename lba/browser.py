@@ -227,7 +227,7 @@ class BrowserSession:
         """Chrome was closed or crashed, and not by us."""
         if not self._closing.is_set() and not self.error:
             log.warning("Chrome closed by itself")
-            self.error = "The agent's browser was closed. Press Run job, or Try again, to open it again."
+            self.error = "The agent's browser was closed."
             self.on_failed(self.error)
 
     def close(self, wait: float = 5.0) -> None:

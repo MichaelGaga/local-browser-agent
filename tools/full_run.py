@@ -361,6 +361,12 @@ def everything(exe: str) -> None:
         subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, check=False)
     app.wait_says("browser was closed", 20)
     picture("13-chrome-closed")
+    app.press("Open it again")
+    wait(our_chrome, "Chrome to open again", 40)
+    time.sleep(3)
+    for pid in our_chrome():
+        subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, check=False)
+    app.wait_says("browser was closed", 20)
     app.job("Find the opening hours at http://pretend.cafe")
     app.answer("7 am to 2 pm", 120)
     ok("Chrome being closed is noticed, and the next job opens it again and runs by itself")
