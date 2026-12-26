@@ -555,7 +555,8 @@ class MainWindow(QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_server_ready(self, used: Optional[float]):
-        self.notice.done()
+        if self.browser is not None or self.notice.title.text() != NO_BROWSER:
+            self.notice.done()
         self._update_gpu(used)
         if self.far:
             size = f", using {used:.1f} GB there" if used else ""
