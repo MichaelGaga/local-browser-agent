@@ -5,6 +5,7 @@ panel for any past job. The big picture is the page as the job finished; the str
 holds every step's picture, so you can see how the agent got there. Copy or save any picture,
 or open it full size."""
 
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +20,11 @@ from ..winthumb import fit
 from . import theme
 
 FINAL_NAME = "final_page.jpg"
+
+
+def keep_lines(text: str) -> str:
+    """Markdown runs lines together unless they end in two spaces, which made a list of leads one long blob."""
+    return re.sub(r"(?<=\S)[ \t]*\n(?=[^\n])", "  \n", text)
 
 
 class PictureView(QWidget):
@@ -155,7 +161,7 @@ class AnswerPanel(QWidget):
         self.asked.setToolTip(job.strip())
         self.asked.setVisible(bool(job.strip()))
         self.chip.setText("  ·  ".join(bits))
-        self.text.setMarkdown(answer or "_No answer came back._")
+        self.text.setMarkdown(keep_lines(answer) or "_No answer came back._")
         self._space_out()
 
         self.strip.clear()

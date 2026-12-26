@@ -65,7 +65,9 @@ class AskDialog(QDialog):
         stop.setObjectName("danger")
         go = QPushButton("Go ahead")
         go.setObjectName("primary")
-        go.setDefault(True)
+        for b in (stop, go):                    # it can pop up while you're typing, so a stray Enter
+            b.setAutoDefault(False)             # must never say yes to buying or sending something
+        self.reply.returnPressed.connect(lambda: self.reply.text().strip() and self.accept())
         stop.clicked.connect(self.reject)
         go.clicked.connect(self.accept)
         lay.addSpacing(4)
@@ -128,7 +130,8 @@ class RecordingDialog(QDialog):
 
     def __init__(self, parent, acts: list):
         super().__init__(parent)
-        self.rec = recorder.Recording("Maps leads" if recorder.is_maps(acts) else "My recording", acts)
+        name = "Maps leads" if recorder.is_maps(acts) else "My recording"
+        self.rec = recorder.Recording(recorder.free_name(name), acts)      # never over one you have
         self.setWindowTitle("Save your recording")
         lay = _body(self)
         lay.addWidget(theme.label(f"I wrote down {len(acts)} steps", "h2"))
@@ -211,7 +214,10 @@ class RecordingDialog(QDialog):
         self._check()
 
     def _check(self, *_):
-        self.save_btn.setEnabled(bool(self.name.text().strip()) and bool(self.rec.acts))
+        name = self.name.text().strip()
+        self.save_btn.setEnabled(bool(name) and bool(self.rec.acts))
+        self.save_btn.setText("Save recording" if not name or recorder.free_name(name) == name
+                              else "Replace the old one")
 
     def result_recording(self) -> recorder.Recording:
         self.rec.title = self.name.text().strip()

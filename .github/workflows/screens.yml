@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, startup, "100", "125"]
+        part: [tests, startup, browser, "100", "125"]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -45,6 +45,13 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python tools/check_startup.py 60
+
+      - name: Check the browser's awkward moments
+        if: matrix.part == 'browser'
+        timeout-minutes: 8
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/check_browser.py
 
       - name: Photograph every page
         if: matrix.part == '100' || matrix.part == '125'

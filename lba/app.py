@@ -1,6 +1,7 @@
 """Starts the app. `--selftest` checks a built exe has everything, then exits."""
 
 import logging
+import logging.handlers
 import os
 import sys
 
@@ -10,7 +11,8 @@ from .paths import browsers_dir, log_path, resource
 def _prepare_env():
     # The agent's Chromium lives in the app's own folder, not the system one.
     os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir())
-    logging.basicConfig(filename=str(log_path()), level=logging.INFO,
+    keep = logging.handlers.RotatingFileHandler(log_path(), maxBytes=5_000_000, backupCount=1, encoding="utf-8")
+    logging.basicConfig(handlers=[keep], level=logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 

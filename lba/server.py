@@ -32,6 +32,7 @@ class LlamaServer:
         self.baseline_gb = 0.0
         self.context = cfg.context
         self.used_gb: Optional[float] = None
+        self._closed = False
 
     @property
     def base_url(self) -> str:
@@ -59,6 +60,8 @@ class LlamaServer:
         ]
 
     def _launch(self, context: int, status: Callable[[str], None]) -> None:
+        if self._closed:
+            raise ServerError("Stopped.")
         cmd = self.command(context)
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         self.proc = subprocess.Popen(cmd, creationflags=flags, stdout=subprocess.DEVNULL,
@@ -66,6 +69,8 @@ class LlamaServer:
         status("Loading the model onto your graphics card")
         deadline = time.time() + 300
         while time.time() < deadline:
+            if self._closed or self.proc is None:
+                raise ServerError("Stopped.")
             if self.proc.poll() is not None:
                 raise ServerError("The model stopped while loading. The last lines of "
                                   f"{data_dir() / 'llama-server.log'} say why.")
@@ -75,7 +80,7 @@ class LlamaServer:
             except requests.RequestException:
                 pass
             time.sleep(1)
-        self.stop()
+        self._kill()
         raise ServerError("The model took over 5 minutes to load, so I stopped it.")
 
     def measure_gb(self) -> Optional[float]:
@@ -102,7 +107,7 @@ class LlamaServer:
                 break
             status(f"Using {used:.1f} GB, over your {self.cfg.vram_cap_gb:.0f} GB cap. "
                    "Restarting with less working memory")
-            self.stop()
+            self._kill()
             context = max(MIN_CONTEXT, context // 2)
         self.context, self.used_gb = context, used
         if used > self.cfg.vram_cap_gb:
@@ -118,6 +123,11 @@ class LlamaServer:
         return f"{lan_ip()}:{self.cfg.port}"
 
     def stop(self) -> None:
+        """For good: a load that's still going on won't start it again."""
+        self._closed = True
+        self._kill()
+
+    def _kill(self) -> None:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:

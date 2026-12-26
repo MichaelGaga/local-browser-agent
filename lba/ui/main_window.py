@@ -57,11 +57,7 @@ PILL = {"setup": (theme.YELLOW, "Setting up"), "loading": (theme.YELLOW, "Loadin
 
 class Bridge(QObject):
     """Carries messages from worker threads to the window."""
-    setup_progress = Signal(float, str)
-    setup_done = Signal(str)          # "" = ok, else the error to show
-    server_status = Signal(str)
-    server_ready = Signal(object)      # GB the model uses, or None if unknown
-    server_failed = Signal(str)
+    later = Signal(int, object)       # from setting up or starting the model: which go it was, and what to do
     step = Signal(object)
     frame = Signal(bytes)             # a live picture of the browser
     driver = Signal(str, str)         # who drives now ("idle", "agent", "you"), and why
@@ -71,6 +67,7 @@ class Bridge(QObject):
     question = Signal(str)
     job_done = Signal(str, object)
     job_failed = Signal(str, object)
+    secret_typed = Signal()            # a password was typed while recording, and left out
     recorded = Signal(object)          # one step written down while you record
     recording_done = Signal(object)    # the list of steps, when you press Stop recording
 
@@ -94,7 +91,9 @@ class MainWindow(QMainWindow):
         self.jobs_started = 0
         self.jobs_finished = 0
         self.run_dir: Optional[Path] = None
-        self._cancel_setup = False
+        self._go_number = 0                   # goes up each time the model is set up or started again
+        self._setup_thread: Optional[threading.Thread] = None
+        self._run_when_open = ""              # the job to run as soon as the browser is open
         self._answer_box = {}
         self.answer_text = ""
         self.job_text = ""
@@ -217,11 +216,9 @@ class MainWindow(QMainWindow):
 
     def _wire(self):
         b = self.bridge
-        b.setup_progress.connect(self._on_setup_progress)
-        b.setup_done.connect(self._on_setup_done)
-        b.server_status.connect(self.say)
-        b.server_ready.connect(self._on_server_ready)
-        b.server_failed.connect(self._on_server_failed)
+        b.later.connect(self._do_later)
+        b.secret_typed.connect(lambda: self.say("Recording. Passwords and card numbers are left out, so sign in "
+                                                "before you record."))
         b.step.connect(self._on_step)
         b.frame.connect(self._on_frame)
         b.driver.connect(self._show_driver)
@@ -379,6 +376,17 @@ class MainWindow(QMainWindow):
 
     # ---------- setup and model ----------
 
+    def _new_go(self):
+        """Setting up and starting the model happen on their own thread. A new go makes the one before it
+        stop, and whatever that one still says is ignored. Returns (tell the window, was it called off)."""
+        self._go_number += 1
+        mine = self._go_number
+        return (lambda do, *a: self.bridge.later.emit(mine, lambda: do(*a))), (lambda: mine != self._go_number)
+
+    def _do_later(self, go: int, do) -> None:
+        if go == self._go_number:
+            do()
+
     def begin(self):
         self.notice.done()
         if not self.cfg.server_mode:
@@ -393,17 +401,21 @@ class MainWindow(QMainWindow):
             return
         self.set_state("setup", "Downloading what the agent needs (first run only)")
         self.notice.progress("Getting everything ready", "Downloading what the agent needs (first run only)", 0.0)
-        self._cancel_setup = False
+        tell, off = self._new_go()
+        before = self._setup_thread
 
         def work():
+            if before is not None:
+                before.join()               # two downloads into one file would spoil it
             try:
-                run_all(self.cfg, self.bridge.setup_progress.emit, lambda: self._cancel_setup)
-                self.bridge.setup_done.emit("")
+                run_all(self.cfg, lambda f, t: tell(self._on_setup_progress, f, t), off)
+                tell(self._on_setup_done, "")
             except SetupError as e:
-                self.bridge.setup_done.emit(str(e))
+                tell(self._on_setup_done, str(e))
             except Exception as e:
-                self.bridge.setup_done.emit(f"Setup hit a problem: {e}")
-        threading.Thread(target=work, daemon=True).start()
+                tell(self._on_setup_done, f"Setup hit a problem: {e}")
+        self._setup_thread = threading.Thread(target=work, daemon=True)
+        self._setup_thread.start()
 
     def _on_setup_progress(self, frac: float, text: str):
         self.notice.progress("Getting everything ready", text, frac)
@@ -411,8 +423,6 @@ class MainWindow(QMainWindow):
 
     def _on_setup_done(self, err: str):
         self.notice.done()
-        if self._cancel_setup:          # the window is closing
-            return
         if err:
             self.set_state("error", err)
             self.notice.problem("Setup didn't finish", err, [("Try again", self.begin),
@@ -513,7 +523,9 @@ class MainWindow(QMainWindow):
         self._enable_jobs()
 
     def _on_browser_failed(self, err: str):
-        self.close_browser()
+        if self.browser is None or self.browser.error != err:      # one that's already been replaced
+            return
+        self.close_browser()                  # a running job ends with it, and says why
         self.shot.show_message(err)
         self.say(err)
 
@@ -521,20 +533,21 @@ class MainWindow(QMainWindow):
         self.open_browser()
         self.set_state("loading", "Connecting to the other PC" if self.far
                        else "Loading the model onto your graphics card")
-        self._cancel_setup = False
+        tell, off = self._new_go()
+        server, far = self.server, self.far
 
         def work():
             try:
-                if self.far:
-                    used = self.server.start(self.bridge.server_status.emit,
-                                             self.bridge.setup_progress.emit, lambda: self._cancel_setup)
+                if far:
+                    used = server.start(lambda t: tell(self.say, t),
+                                        lambda f, t: tell(self._on_setup_progress, f, t), off)
                 else:
-                    used = self.server.start(self.bridge.server_status.emit)
-                self.bridge.server_ready.emit(used)
+                    used = server.start(lambda t: tell(self.say, t))
+                tell(self._on_server_ready, used)
             except (ServerError, RemoteError) as e:
-                self.bridge.server_failed.emit(str(e))
+                tell(self._on_server_failed, str(e))
             except Exception as e:
-                self.bridge.server_failed.emit(f"The model didn't start: {e}")
+                tell(self._on_server_failed, f"The model didn't start: {e}")
         threading.Thread(target=work, daemon=True).start()
 
     def _on_server_ready(self, used: Optional[float]):
@@ -665,8 +678,10 @@ class MainWindow(QMainWindow):
     # ---------- past jobs ----------
 
     def _recording_named(self, title: str) -> Optional[recorder.Recording]:
-        return next((r for r in recorder.load_all() if recorder.safe_name(r.title)[:30] ==
-                     recorder.safe_name(title)[:30]), None)
+        """By its whole name, or by the start of it, which is all an old run folder kept."""
+        all_ = recorder.load_all()
+        return next((r for r in all_ if r.title == title), None) or \
+            next((r for r in all_ if recorder.safe_name(r.title)[:30] == recorder.safe_name(title)[:30]), None)
 
     def can_run_again(self, run: history.PastRun) -> bool:
         if self.state == "working" or self.recording or self.batch is not None:
@@ -752,7 +767,7 @@ class MainWindow(QMainWindow):
         self._clear_steps()
         self._set_recording(True)
         self.browser.take_control("")
-        self.browser.start_recording(self.bridge.recorded.emit)
+        self.browser.start_recording(self.bridge.recorded.emit, self.bridge.secret_typed.emit)
         self.say("Recording. Do the job yourself in the browser, then press Stop recording.")
         self.shot.setFocus()
 
@@ -859,13 +874,15 @@ class MainWindow(QMainWindow):
             self.job.setFocus()
             return
         if self.browser is None or (self.browser.ready.is_set() and not self.browser.is_open):
-            self.browser = None
+            self.close_browser()
             self.open_browser()
-            self.say("Opening the browser first. Press Run job again in a moment.")
-            return
         if not self.browser.is_open:
-            self.say("The browser is still opening. Press Run job again in a moment.")
+            self.say("Opening the browser first. The job starts by itself once it's open.")
+            if self.batch is None and not self._run_when_open:      # a batch tries again by itself
+                self._run_when_open = job
+                self._wait_for_browser()
             return
+        self._run_when_open = ""
         self._job_begins(job, "Working on it")
         b = self.bridge
         self.runner = JobRunner(self.cfg, self.server.endpoint_config(),
@@ -874,6 +891,16 @@ class MainWindow(QMainWindow):
                                 session=self.browser)
         self.run_dir = self.runner.start(job)
         self.set_state("working", "Working on your job")
+
+    def _wait_for_browser(self):
+        """Runs the job that was asked for while the browser was still opening."""
+        job = self._run_when_open
+        if self.browser is None or self.job.toPlainText().strip() != job or not self.run_btn.isEnabled():
+            self._run_when_open = ""          # it couldn't open, or you've moved on
+        elif self.browser.is_open:
+            self.run_job()
+        else:
+            QTimer.singleShot(400, self._wait_for_browser)
 
     def stop_job(self):
         if self.batch:
@@ -928,7 +955,7 @@ class MainWindow(QMainWindow):
         self.who, self.why = who, why
         self._show_sign()
         self._dots()
-        if who == "you":
+        if who == "you" and not self.recording:
             self.say("You're driving. The agent waits for you.")
         elif who == "agent" and self.state == "working":
             self.say("The agent is driving again")
@@ -1088,7 +1115,7 @@ class MainWindow(QMainWindow):
         if browser_changed:
             self.close_browser()
         if model_changed or self.state == "error":
-            self._cancel_setup = True
+            self._new_go()
             self.server.stop()
             self.server = self._make_server()
             self.begin()
@@ -1099,7 +1126,7 @@ class MainWindow(QMainWindow):
             self.say("Saved.")
 
     def closeEvent(self, e):
-        self._cancel_setup = True
+        self._new_go()
         if self.runner and self.runner.busy():
             self.runner.stop()
         self.close_browser()

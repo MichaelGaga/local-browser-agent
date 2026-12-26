@@ -6,6 +6,7 @@ name when there's no phone) is never added twice, even across batches.
 """
 
 import csv
+import io
 import re
 from dataclasses import dataclass, field
 from datetime import date
@@ -81,17 +82,44 @@ def parse_leads(answer: str, area: str) -> list[Lead]:
     return [lead for lead in out if lead.name and lead.name.lower() not in ("name", "business")]
 
 
+def read_rows(path: Path) -> list[list]:
+    """A leads file's rows, without its headings. Excel can save one in Windows' own letters, so both are read."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return []
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")
+    return [[row.get(c) or "" for c in COLUMNS] for row in csv.DictReader(io.StringIO(text, newline=""))]
+
+
 class LeadsSheet:
     """One CSV per trade. Opening an old one keeps what's in it, so nothing is listed twice."""
 
     def __init__(self, trade: str, folder: Path | None = None):
         safe = re.sub(r"[^\w ]", "", trade).strip() or "leads"
         self.path = (folder or leads_dir()) / f"{safe} leads.csv"
-        self.seen: set[str] = set()
-        if self.path.exists():
-            with open(self.path, newline="", encoding="utf-8-sig") as f:
-                for row in csv.DictReader(f):
-                    self.seen.add(Lead(row.get("Business", ""), "", row.get("Phone", "")).key())
+        # Excel locks a spreadsheet while it's open. Leads that can't go in yet wait in this file
+        # beside it, and go in the next time the sheet is free.
+        self.waiting_path = self.path.with_name(f"{safe} - waiting to be added.csv")
+        self.save([])
+        self.seen = {Lead(row[0], "", row[2]).key() for row in read_rows(self.path) + read_rows(self.waiting_path)}
+
+    def save(self, rows: list[list]) -> None:
+        """Puts these rows, and any that are waiting, in the spreadsheet, or keeps them waiting if it's locked."""
+        rows = read_rows(self.waiting_path) + rows
+        if not rows:
+            return
+        try:
+            head = [] if self.path.exists() else [COLUMNS]
+            with open(self.path, "a", newline="", encoding="utf-8-sig") as f:
+                csv.writer(f).writerows(head + rows)
+            self.waiting_path.unlink(missing_ok=True)
+        except OSError:
+            with open(self.waiting_path, "w", newline="", encoding="utf-8-sig") as f:
+                csv.writer(f).writerows([COLUMNS] + rows)
 
     def add(self, leads: list[Lead], trade: str, searched: str, today: date | None = None) -> list[Lead]:
         new = []
@@ -101,16 +129,22 @@ class LeadsSheet:
                 continue
             self.seen.add(k)
             new.append(lead)
-        if not new:
-            return new
-        first = not self.path.exists()
-        with open(self.path, "a", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            if first:
-                w.writerow(COLUMNS)
-            for lead in new:
-                w.writerow([lead.name, lead.suburb, lead.phone, trade, searched, nice_date(today or date.today())])
+        day = nice_date(today or date.today())
+        self.save([[lead.name, lead.suburb, lead.phone, trade, searched, day] for lead in new])
         return new
+
+    @property
+    def note(self) -> str:
+        """What to say when some leads couldn't go in yet."""
+        n = len(read_rows(self.waiting_path))
+        return (f"The spreadsheet was open, so {n} lead{'s are' if n != 1 else ' is'} waiting beside it. Close it, and "
+                "they go in next time you open the Leads page." if n else "")
+
+
+def add_waiting(folder: Path | None = None) -> None:
+    """Leads that waited because their spreadsheet was open go in now, if it's been closed."""
+    for path in (folder or leads_dir()).glob("* - waiting to be added.csv"):
+        LeadsSheet(path.name.removesuffix(" - waiting to be added.csv"), path.parent)
 
 
 def saved_sheets(folder: Path | None = None) -> list[tuple[str, int, date, Path]]:
@@ -119,8 +153,7 @@ def saved_sheets(folder: Path | None = None) -> list[tuple[str, int, date, Path]
     for path in (folder or leads_dir()).glob("*leads.csv"):
         trade = path.stem.removesuffix("leads").strip() or "leads"
         try:
-            with open(path, newline="", encoding="utf-8-sig") as f:
-                count = sum(1 for _ in csv.DictReader(f))
+            count = len(read_rows(path))
             out.append((path.stat().st_mtime, (trade, count, date.fromtimestamp(path.stat().st_mtime), path)))
         except (OSError, ValueError, csv.Error):
             continue
@@ -156,7 +189,7 @@ class Batch:
         new = self.sheet.add(parse_leads(answer, self.current), self.trade, self.current)
         self.found += new
         self.fails = 0 if ok else self.fails + 1
-        if self.fails >= 2:
+        if self.fails >= 2 and not self.stopped:          # not when he pressed Stop himself
             self.stopped = True
             self.why = "Two jobs in a row failed, so the batch stopped. Check the model PC is on."
         if not self.stopped or ok:
@@ -176,6 +209,8 @@ class Batch:
         lines = [f"{head} {len(self.found)} new leads with no website, saved to:", str(self.sheet.path), ""]
         if self.why:
             lines[0:0] = [self.why]
+        if self.sheet.note:
+            lines.insert(-1, self.sheet.note)
         lines += [f"{lead.name} | {lead.suburb} | {lead.phone or 'no phone shown'}" for lead in self.found]
         if not self.found:
             lines.append("No new leads this time. Businesses already in the spreadsheet aren't added twice.")

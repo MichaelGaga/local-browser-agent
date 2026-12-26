@@ -11,10 +11,12 @@ browser in its own window" in Settings to see the real window too.
 
 import asyncio
 import logging
+import re
 import threading
 import time
 from concurrent.futures import Future
 from typing import Callable, Optional
+from urllib.parse import quote_plus
 
 from . import pagetext, recorder
 from .config import Config
@@ -57,6 +59,22 @@ async def size_window(context, page) -> None:
         log.info("Couldn't size Chrome's window: %s", e)
 
 
+HOME_ADDRESS = re.compile(r"^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|"
+                          r"172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?(/|$)", re.I)
+
+
+def web_address(text: str) -> str:
+    """What you typed, as something the browser can open: an address, or a search for anything else."""
+    text = text.strip()
+    if not text or "://" in text or text.startswith("about:"):
+        return text
+    if HOME_ADDRESS.match(text):                 # your own PC or network, where https rarely answers
+        return "http://" + text
+    if " " in text or "." not in text:
+        return "https://www.bing.com/search?q=" + quote_plus(text)
+    return "https://" + text
+
+
 def make_env(cfg: Config):
     try:
         from fara.environments.playwright import PlaywrightEnvironment
@@ -86,7 +104,7 @@ def make_env(cfg: Config):
 
     return AppBrowser(
         viewport_width=VIEW_W, viewport_height=VIEW_H, headless=False,
-        browser_channel="chromium", start_page=cfg.start_page, single_tab_mode=True,
+        browser_channel="chromium", start_page="about:blank", single_tab_mode=True,
         browser_data_dir=str(chrome_profile_dir() if chrome else profile_dir()))
 
 
@@ -114,6 +132,9 @@ class BrowserSession:
         self._closing: Optional[asyncio.Event] = None
         self._last_url = ""
         self._mouse_buttons = 0
+        self._clicks = 1
+        self._going: set = set()            # what the window asked for that hasn't finished
+        self._openers: dict = {}            # a pop-up page: the page that opened it
         self.zoom = float(getattr(cfg, "page_zoom", 1.0) or 1.0)
         self.recorder = recorder.Recorder()
 
@@ -145,6 +166,8 @@ class BrowserSession:
                 for p in context.pages:
                     self._keep_zoom(p)
                     asyncio.ensure_future(self._apply_zoom(p))
+                context.on("close", lambda *_: self._chrome_gone())
+                await self._open_start_page()
             self.feed = LiveFeed(self.env, self.on_frame, width=VIEW_W, height=VIEW_H)
             self.feed.start()
         except Exception as e:
@@ -154,15 +177,35 @@ class BrowserSession:
             self.on_failed(self.error)
             return
         self.ready.set()
-        watcher = asyncio.ensure_future(self._watch_url())
+        watcher = asyncio.ensure_future(self._watch_page())
         await self._closing.wait()
         watcher.cancel()
+        # A job that's still going ends here, and gets to say so, before the thread does.
+        going = set(self._going)
+        for task in going:
+            task.cancel()
+        if going:
+            await asyncio.wait(going, timeout=3)
         if self.feed:
             await self.feed.stop()
         try:
             await self.env.close()
         except Exception:
             pass
+
+    async def _open_start_page(self) -> None:
+        """No internet, or a mistyped start page, must not stop the browser from opening."""
+        try:
+            await self.env._page.goto(web_address(self.cfg.start_page), wait_until="commit", timeout=20000)
+        except Exception as e:
+            log.warning("The start page didn't open: %s", e)
+
+    def _chrome_gone(self) -> None:
+        """Chrome was closed or crashed, and not by us."""
+        if not self._closing.is_set() and not self.error:
+            log.warning("Chrome closed by itself")
+            self.error = "The agent's browser was closed. Press Run job, or Try again, to open it again."
+            self.on_failed(self.error)
 
     def close(self, wait: float = 5.0) -> None:
         if self.loop and self._closing and not self.loop.is_closed():
@@ -176,7 +219,14 @@ class BrowserSession:
 
     def submit(self, coro) -> Future:
         """Runs a coroutine on the browser's thread."""
-        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+        async def tracked():
+            me = asyncio.current_task()
+            self._going.add(me)
+            try:
+                return await coro
+            finally:
+                self._going.discard(me)
+        return asyncio.run_coroutine_threadsafe(tracked(), self.loop)
 
     def _call(self, fn, *a) -> None:
         if self.is_open:
@@ -188,14 +238,32 @@ class BrowserSession:
         if not self.control.you_drive or page is getattr(self.env, "_page", None):
             return
         try:
-            await self.env._swap_to_new_page(page)
+            if await page.opener() is not None:       # a sign-in pop-up: the page behind it waits for its answer
+                self._openers[page] = self.env._page
+                self.env._page = page
+            else:
+                await self.env._swap_to_new_page(page)
             await self.env._controller.on_new_page(page)
         except Exception:
             pass
 
-    async def _watch_url(self) -> None:
+    async def _page_closed(self, gone) -> None:
+        """The page on show closed itself, as sign-in pop-ups do: go back to the one behind it."""
+        behind = self._openers.pop(gone, None)
+        open_ones = [p for p in self.env._context.pages if not p.is_closed()]
+        self.env._page = behind if behind in open_ones else \
+            open_ones[-1] if open_ones else await self.env._context.new_page()
+
+    async def _watch_page(self) -> None:
         while True:
             page = getattr(self.env, "_page", None)
+            if page is not None and getattr(self.env, "_context", None) is not None and page.is_closed():
+                try:
+                    await self._page_closed(page)
+                except Exception:                     # Chrome is on its way out
+                    pass
+                await asyncio.sleep(0.5)
+                continue
             url = getattr(page, "url", "") if page is not None else ""
             if url and url != self._last_url:
                 self._last_url = url
@@ -243,13 +311,14 @@ class BrowserSession:
         bit = {"left": 1, "right": 2, "middle": 4}.get(button, 0)
         if kind == "press":
             self._mouse_buttons |= bit
+            self._clicks = clicks
         elif kind == "release":
             self._mouse_buttons &= ~bit
         x, y = self.feed.to_page(u, v)
         params = {"type": {"press": "mousePressed", "release": "mouseReleased", "move": "mouseMoved"}[kind],
                   "x": x, "y": y, "modifiers": modifiers, "buttons": self._mouse_buttons,
                   "button": button if kind != "move" else ("left" if self._mouse_buttons & 1 else "none"),
-                  "clickCount": clicks if kind != "move" else 0}
+                  "clickCount": self._clicks if kind != "move" else 0}        # a double-click ends on two as well
         self.submit(self.feed.send("Input.dispatchMouseEvent", params))
 
     def wheel(self, u: float, v: float, dx: float, dy: float) -> None:
@@ -276,14 +345,9 @@ class BrowserSession:
     # ---------- the bar above the pane ----------
 
     def go_to(self, address: str) -> None:
-        url = address.strip()
+        url = web_address(address)
         if not url:
             return
-        if " " in url or "." not in url:
-            from urllib.parse import quote_plus
-            url = "https://www.bing.com/search?q=" + quote_plus(url)
-        elif "://" not in url:
-            url = "https://" + url
         self._call(self.recorder.note, "open", url)
         self._page_call(lambda p: p.goto(url, wait_until="commit"))
 
@@ -293,9 +357,9 @@ class BrowserSession:
 
     # ---------- teach by showing ----------
 
-    def start_recording(self, on_event=lambda act: None) -> Future:
+    def start_recording(self, on_event=lambda act: None, on_secret=lambda: None) -> Future:
         """From now on, what you do in the page is written down as steps."""
-        self.recorder.on_event = on_event
+        self.recorder.on_event, self.recorder.on_secret = on_event, on_secret
         return self.submit(self.recorder.start(self.env))
 
     def stop_recording(self) -> Future:
@@ -328,7 +392,7 @@ def _plain(e: Exception) -> str:
     text = f"{type(e).__name__}: {e}"
     if "Executable doesn't exist" in text:
         return "The agent's browser isn't installed. Run setup again."
-    if "ProcessSingleton" in text or "user data directory is already in use" in text:
+    if any(k in text for k in ("ProcessSingleton", "user data directory is already in use", "existing browser session")):
         return "The agent's browser is already open in another copy of this app. Close that one first."
     return "The browser didn't open: " + text
 

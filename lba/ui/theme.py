@@ -238,7 +238,9 @@ def card(spacing: int = 10, margins=(18, 16, 18, 18)) -> tuple[QFrame, QVBoxLayo
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
-    lab = QLabel(text)
+    lab = QLabel()
+    lab.setTextFormat(Qt.PlainText)          # a job or a page's words are never read as formatting
+    lab.setText(text)
     if name:
         lab.setObjectName(name)
     lab.setWordWrap(wrap)

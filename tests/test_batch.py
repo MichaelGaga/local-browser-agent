@@ -90,3 +90,45 @@ def test_batch_in_window(monkeypatch, tmp_path):
     trade, count, _, path = batch.saved_sheets(tmp_path)[0]
     assert (trade, count) == ("lawn mowing", 2) and path.name == "lawn mowing leads.csv"
     w.close()
+
+
+def test_leads_wait_while_the_spreadsheet_is_open_in_excel(tmp_path, monkeypatch):
+    sheet = batch.LeadsSheet("plumbers", tmp_path)
+    sheet.add([batch.Lead("First", "Robina", "0400 000 001")], "plumbers", "Robina")
+    real = open
+
+    def locked(path, mode="r", *a, **kw):
+        if str(path) == str(sheet.path) and "a" in mode:
+            raise PermissionError(13, "open in Excel")
+        return real(path, mode, *a, **kw)
+    monkeypatch.setattr(batch, "open", locked, raising=False)
+    assert len(sheet.add([batch.Lead("Second", "Nerang", "0400 000 002")], "plumbers", "Nerang")) == 1
+    assert len(sheet.add([batch.Lead("Third", "Miami", "0400 000 003")], "plumbers", "Miami")) == 1
+    assert "2 leads are waiting" in sheet.note and len(batch.read_rows(sheet.path)) == 1
+    b = batch.Batch("plumbers", ["Robina"], sheet=sheet)
+    assert "2 leads are waiting" in b.summary()
+    # A new batch knows about the waiting ones too, and nothing is lost or doubled once Excel closes.
+    assert batch.LeadsSheet("plumbers", tmp_path).add([batch.Lead("2nd", "X", "0400000002")], "plumbers", "X") == []
+    monkeypatch.undo()
+    batch.add_waiting(tmp_path)
+    assert sheet.note == "" and not sheet.waiting_path.exists()
+    sheet.add([batch.Lead("Fourth", "Tugun", "0400 000 004")], "plumbers", "Tugun")
+    assert [r[0] for r in batch.read_rows(sheet.path)] == ["First", "Second", "Third", "Fourth"]
+    assert [s[0] for s in batch.saved_sheets(tmp_path)] == ["plumbers"]
+
+
+def test_a_sheet_saved_by_excel_in_windows_letters_still_reads(tmp_path):
+    (tmp_path / "cafes leads.csv").write_bytes(
+        "Business,Suburb,Phone,Trade,Searched in,Found on\r\nCafé Ōne,Robina,0400 000 001,cafes,Robina,1\r\n"
+        .replace("Ō", "O").encode("cp1252"))
+    sheet = batch.LeadsSheet("cafes", tmp_path)
+    assert sheet.add([batch.Lead("Cafe One", "", "0400 000 001")], "cafes", "Robina") == []
+    assert batch.saved_sheets(tmp_path)[0][1] == 1
+
+
+def test_stop_after_a_failure_does_not_blame_the_model_pc(tmp_path):
+    b = batch.Batch("plumbers", ["Robina", "Nerang", "Miami"], sheet=batch.LeadsSheet("plumbers", tmp_path))
+    b.record("", ok=False)
+    b.stopped = True                           # he pressed Stop during the second one
+    b.record("", ok=False)
+    assert b.finished() and "Two jobs" not in b.summary()

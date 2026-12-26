@@ -116,7 +116,7 @@ def pull(base: str, name: str, progress: Progress, cancelled: Callable[[], bool]
                     return
     except requests.RequestException:
         raise _not_reachable(base)
-    raise RemoteError("Ollama stopped the download before it finished. Press Retry.")
+    raise RemoteError("Ollama stopped the download before it finished. Press Try again.")
 
 
 def make_agent_copy(base: str, source: str) -> None:
@@ -177,7 +177,7 @@ def vram_gb(base: str, model: str) -> Optional[float]:
 CANT_SEE = (
     "The model on {addr} answered, but it can't see pictures, and the agent works from "
     "screenshots. Ollama may not handle Fara 1.5's vision part yet ({detail}). "
-    "Fix: on that PC, open this app, go to Settings, pick \"This PC\" and tick "
+    "Fix: on that PC, open this app, go to Settings, pick \"On this PC\" and tick "
     "\"Share this PC's model on my network\". Then on this laptop use the address it shows "
     "(it ends in :5077).")
 

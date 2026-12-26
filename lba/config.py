@@ -1,10 +1,13 @@
 """Settings, saved to config.json. Defaults are the setup agreed on 16-Dec-2026."""
 
 import json
+import logging
+import os
 from dataclasses import asdict, dataclass, field
 
 from .paths import config_path
 
+log = logging.getLogger(__name__)
 HF = "https://huggingface.co/{repo}/resolve/main/{file}"
 
 
@@ -70,7 +73,13 @@ class Config:
         return MODELS.get(self.model, MODELS["9b-q6"])
 
     def save(self):
-        config_path().write_text(json.dumps(asdict(self), indent=2))
+        """Written beside the old one, then swapped in, so a crash or a full disk can't leave half a file."""
+        new = config_path().with_suffix(".new")
+        try:
+            new.write_text(json.dumps(asdict(self), indent=2))
+            os.replace(new, config_path())
+        except OSError:
+            log.exception("The settings couldn't be saved")
 
     @classmethod
     def load(cls) -> "Config":
@@ -78,5 +87,12 @@ class Config:
             data = json.loads(config_path().read_text())
             known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
             return cls(**known)
+        except FileNotFoundError:
+            return cls()
         except Exception:
+            log.exception("The settings file can't be read, so it's kept as config.damaged.json")
+            try:
+                os.replace(config_path(), config_path().with_suffix(".damaged.json"))
+            except OSError:
+                pass
             return cls()

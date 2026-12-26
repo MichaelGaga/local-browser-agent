@@ -15,21 +15,13 @@ from typing import Callable, Optional
 
 from . import batch, recorder
 from .config import Config
-from .dates import stamp
-from .paths import runs_dir
-from .runner import JobRunner, Step, install_reply_fix
+from .runner import JobRunner, Step, install_reply_fix, plain_error, run_folder
 
 log = logging.getLogger(__name__)
 
 REPAIR_STEPS = 6
 REPAIR_ASK = ("On the page that's open now, do only this one step, then stop at once with the terminate "
               "action: {what}. Don't open any other page and don't do anything else.")
-
-
-def run_folder(title: str) -> Path:
-    p = runs_dir() / f"{stamp()} - Replay {recorder.safe_name(title)[:30]}"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
 
 
 class Replay:
@@ -44,11 +36,13 @@ class Replay:
         self._future = None
         self.repaired: list = []          # (step number, words)
         self._n = 0
+        self._parts: list = []            # what each run so far found
 
     # ---- the same face as JobRunner, so the window treats it like any job ----
 
     def start(self, _text: str = "") -> Path:
-        self.run_dir = run_folder(self.rec.title)
+        self.run_dir = run_folder(f"Replay {recorder.safe_name(self.rec.title)[:30]}")
+        self.run_dir.mkdir(parents=True, exist_ok=True)
         self._future = self.session.submit(self._guarded())
         return self.run_dir
 
@@ -66,13 +60,18 @@ class Replay:
             text = await self._all()
             self.on_done(text, self.run_dir)
         except asyncio.CancelledError:
-            self.on_error("Stopped.", self.run_dir)
+            self.on_error(self._so_far(self.session.error or "Stopped."), self.run_dir)
         except recorder.StepFailed as e:
-            self.on_error(f"Replay stopped: {e}, and the agent couldn't do that step either. "
-                          "The screenshots show where it got to.", self.run_dir)
+            self.on_error(self._so_far(f"Replay stopped: {e}, and the agent couldn't do that step either. "
+                                       "The pictures show where it got to."), self.run_dir)
         except Exception as e:  # shown in plain words
             log.exception("replay failed")
-            self.on_error(f"Replay stopped: {type(e).__name__}: {e}", self.run_dir)
+            self.on_error(self._so_far(f"Replay stopped: {plain_error(e)}"), self.run_dir)
+
+    def _so_far(self, why: str) -> str:
+        """A replay that stops partway still gives what the runs before it found."""
+        return why + (f"\n\nBefore that, {len(self._parts)} of {len(self.runs)} runs finished:\n\n"
+                      + "\n\n".join(self._parts) if self._parts else "")
 
     def _step(self, action: str, thought: str, shot: Optional[Path] = None) -> None:
         self._n += 1
@@ -83,7 +82,7 @@ class Replay:
         rec_ = self.session.recorder
         await rec_.install(env)
         started = time.monotonic()
-        parts, total_new, sheet = [], 0, None
+        parts, total_new, sheet = self._parts, 0, None
         for k, answers in enumerate(self.runs, 1):
             label = ", ".join(v for v in answers.values() if v) or self.rec.title
             head = f"Run {k} of {len(self.runs)}: {label}" if len(self.runs) > 1 else label
@@ -119,6 +118,8 @@ class Replay:
         head = f"Replayed “{self.rec.title}” {len(self.runs)} time{'s' if len(self.runs) != 1 else ''} in {took:.0f} s."
         if sheet is not None:
             head += f" {total_new} new leads saved to:\n{sheet.path}"
+            if sheet.note:
+                head += f"\n{sheet.note}"
         if self.repaired:
             fixes = "; ".join(f"step {i} ({w})" for i, w in self.repaired)
             head += f"\n\nA button had moved, so the agent did {fixes} and the recording now uses the new one."

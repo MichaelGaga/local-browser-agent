@@ -199,6 +199,7 @@ class LeadsPage(QWidget):
             if w:
                 w.hide()
                 w.deleteLater()
+        batch.add_waiting()
         sheets = batch.saved_sheets()
         for trade, count, when, path in sheets:
             row = QFrame()
@@ -215,6 +216,9 @@ class LeadsPage(QWidget):
             b.clicked.connect(lambda _=False, p=path: self.open_path(p))
             rl.addWidget(b)
             self.sheet_rows.addWidget(row)
+            note = batch.LeadsSheet(trade).note
+            if note:
+                self.sheet_rows.addWidget(theme.label(note, "small", wrap=True))
         if not sheets:
             self.sheet_rows.addWidget(theme.label("None yet. Each trade gets its own spreadsheet, which opens in "
                                                   "Excel.", "muted", wrap=True))

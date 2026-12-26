@@ -201,9 +201,9 @@ class JobRunner:
         try:
             await self._run(job)
         except asyncio.CancelledError:
-            self.on_error("Stopped.", self.run_dir)
+            self.on_error(self.session.error or "Stopped.", self.run_dir)
         except Exception as e:  # shown to the user in plain words
-            self.on_error(_plain_error(e), self.run_dir)
+            self.on_error(plain_error(e), self.run_dir)
 
     def _thread_main(self, job: str) -> None:
         self._loop = asyncio.new_event_loop()
@@ -213,7 +213,7 @@ class JobRunner:
         except asyncio.CancelledError:
             self.on_error("Stopped.", self.run_dir)
         except Exception as e:  # shown to the user in plain words
-            self.on_error(_plain_error(e), self.run_dir)
+            self.on_error(plain_error(e), self.run_dir)
         finally:
             self._loop.close()
             self._loop = None
@@ -312,11 +312,13 @@ def ran_out(ctx) -> bool:
     return bool(actions) and actions[-1].action_name not in ("terminate", "ask_user_question")
 
 
-def _plain_error(e: Exception) -> str:
+def plain_error(e: Exception) -> str:
     text = f"{type(e).__name__}: {e}"
+    if "TargetClosed" in text or "has been closed" in text:
+        return "The agent's browser was closed, so the job stopped. Press Run job to open it again."
     if "Connection" in text or "connect" in text.lower():
         return ("Couldn't reach the model. It may still be loading, it stopped, or the PC with "
-                "the graphics card dropped off the network. Try Run again.")
+                "the graphics card dropped off the network. Check it's on, then run the job again.")
     if "Executable doesn't exist" in text:
         return "The agent's browser isn't installed. Run setup again."
     return text

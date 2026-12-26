@@ -56,6 +56,8 @@ RECORD_JS = r"""
     return d;
   }
   const actionable = (el) => (el && el.closest && el.closest(ACT)) || el;
+  const secret = (el) => el && el.tagName === 'INPUT' && (el.type === 'password' ||
+      /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || ''));
   const typable = (el) => el && (/^(INPUT|TEXTAREA)$/.test(el.tagName) || el.isContentEditable);
   addEventListener('click', (e) => {
     if (!e.isTrusted) return;
@@ -63,6 +65,7 @@ RECORD_JS = r"""
   }, true);
   addEventListener('input', (e) => {
     const el = e.target; if (!typable(el)) return;
+    if (secret(el)) { send({kind: 'secret'}); return; }        // never what was typed
     send({kind: 'type', target: describe(el), value: el.isContentEditable ? el.innerText : el.value});
   }, true);
   addEventListener('change', (e) => {
@@ -291,6 +294,15 @@ def load_all(folder: Optional[Path] = None) -> list:
     return out
 
 
+def free_name(title: str, folder: Optional[Path] = None) -> str:
+    """The title, or "title 2" and so on when there's a recording by that name already."""
+    n, name = 1, title
+    while ((folder or recordings_dir()) / f"{safe_name(name)}.json").exists():
+        n += 1
+        name = f"{title} {n}"
+    return name
+
+
 def delete(title: str, folder: Optional[Path] = None) -> None:
     p = (folder or recordings_dir()) / f"{safe_name(title)}.json"
     p.unlink(missing_ok=True)
@@ -346,6 +358,7 @@ class Recorder:
         self.acts: list = []
         self.on = False
         self.on_event: Callable[[Act], None] = lambda a: None
+        self.on_secret: Callable[[], None] = lambda: None      # a password or card number was typed, and left out
         self._installed = False
         self._last = 0.0
 
@@ -366,6 +379,10 @@ class Recorder:
         if not (self.on and isinstance(ev, dict)):
             return
         now = time.monotonic()
+        if ev.get("kind") == "secret":
+            self._last = now
+            self.on_secret()
+            return
         if ev.get("kind") == "loaded":
             # A new page loaded with nothing done just before it: he typed an address into
             # Chrome's own bar (which the page can't see). Note it as an Open step.
@@ -536,12 +553,12 @@ def generalise(target: dict, answers: dict) -> dict:
 async def capture_one(rec: "Recorder", kind: str, do_it: Callable[[], Awaitable[None]]) -> Optional[dict]:
     """Watches while someone else (Fara) does one step; gives back the thing it used for it
     (the last click if the step was a click, and so on)."""
-    saved, was_on = rec.acts, rec.on
-    rec.acts, rec.on = [], True
+    saved, was_on, tell = rec.acts, rec.on, rec.on_event
+    rec.acts, rec.on, rec.on_event = [], True, lambda act: None       # these aren't your steps
     try:
         await do_it()
         await asyncio.sleep(0.8)          # the page's last events (a scroll ends after 0.7 s)
         same = [a for a in rec.acts if a.kind == kind and a.target]
         return same[-1].target if same else None
     finally:
-        rec.acts, rec.on = saved, was_on
+        rec.acts, rec.on, rec.on_event = saved, was_on, tell

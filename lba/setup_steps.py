@@ -110,7 +110,10 @@ def install_llama(progress: Progress, cancelled: Cancelled) -> Path:
         raise SetupError("Automatic llama.cpp download is for Windows. Put llama-server in "
                          f"{llama_dir()} and start again.")
     progress(0.0, "Looking up the latest llama.cpp build")
-    releases = requests.get(RELEASES_API, headers=UA, timeout=30).json()
+    answer = requests.get(RELEASES_API, headers=UA, timeout=30)
+    if not answer.ok:
+        raise SetupError("GitHub didn't answer just now, so llama.cpp couldn't be downloaded. Try again in a while.")
+    releases = answer.json()
     for rel in releases:
         assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
         main = next((n for n in assets if LLAMA_ASSET.match(n)), None)
@@ -176,7 +179,7 @@ def install_browser(progress: Progress, cancelled: Cancelled) -> None:
         if pct:
             progress(int(pct.group(1)) / 100, "Getting the agent's browser")
     if proc.wait() != 0 or not browser_installed():
-        raise SetupError("The browser download didn't finish. Check your internet and press Retry.")
+        raise SetupError("The browser download didn't finish. Check your internet and press Try again.")
 
 
 def everything_ready(cfg: Config) -> bool:
@@ -194,6 +197,9 @@ def run_all(cfg: Config, progress: Progress, cancelled: Cancelled) -> None:
         install_browser(progress, cancelled)
         progress(1.0, "All set")
         return
+    if not gpu_info():                       # say so now, not after a 9 GB download
+        raise SetupError("This PC has no NVIDIA graphics card that answers, and the model needs one. In Settings, "
+                         "pick On another PC on my network.")
     install_llama(part(0, 3), cancelled)
     install_model(cfg, part(1, 3), cancelled)
     install_browser(part(2, 3), cancelled)

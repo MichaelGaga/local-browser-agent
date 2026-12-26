@@ -28,6 +28,7 @@ class LiveView(QWidget):
         self.on_zoom = lambda step: None   # Ctrl+scroll / Ctrl+plus/minus/0: +1, -1, 0 = 100%
         self._img_rect = QRect()
         self._last_move = 0.0
+        self._holding = False        # a mouse button went down on the page and hasn't come up
         self.thumb: Optional[winthumb.Thumbnail] = None    # Chrome itself, drawn by Windows
         self._thumb_timer = QTimer(self)
         self._thumb_timer.setInterval(400)
@@ -141,7 +142,9 @@ class LiveView(QWidget):
             return None
         u, v = (pos.x() - r.x()) / r.width(), (pos.y() - r.y()) / r.height()
         if not (0 <= u <= 1 and 0 <= v <= 1):
-            return None
+            if not self._holding:
+                return None
+            u, v = min(max(u, 0.0), 1.0), min(max(v, 0.0), 1.0)     # a drag that left the page stays at its edge
         return u, v
 
     @staticmethod
@@ -155,6 +158,7 @@ class LiveView(QWidget):
         if kind == "press":
             self.setFocus()
             self.on_touch()
+            self._holding = True
         self.session.mouse(kind, spot[0], spot[1], self._button(e.button()), clicks,
                            keys.modifiers(e.modifiers()))
         return True
@@ -168,7 +172,9 @@ class LiveView(QWidget):
             super().mouseDoubleClickEvent(e)
 
     def mouseReleaseEvent(self, e):
-        if not self._mouse("release", e, clicks=1):
+        sent = self._mouse("release", e, clicks=1)
+        self._holding = e.buttons() != Qt.NoButton
+        if not sent:
             super().mouseReleaseEvent(e)
 
     def mouseMoveEvent(self, e):
