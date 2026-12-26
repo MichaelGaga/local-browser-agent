@@ -156,6 +156,7 @@ class BrowserSession:
         self._last_url = ""
         self._mouse_buttons = 0
         self._clicks = 1
+        self._first = ""                    # an address typed before the browser was open
         self._going: set = set()            # what the window asked for that hasn't finished
         self._openers: dict = {}            # a pop-up page: the page that opened it
         self.zoom = float(getattr(cfg, "page_zoom", 1.0) or 1.0)
@@ -218,10 +219,13 @@ class BrowserSession:
 
     async def _open_start_page(self) -> None:
         """No internet, or a mistyped start page, must not stop the browser from opening."""
-        try:
-            await self.env._page.goto(web_address(self.cfg.start_page), wait_until="commit", timeout=20000)
-        except Exception as e:
-            log.warning("The start page didn't open: %s", e)
+        opened = None
+        while opened != (self._first or web_address(self.cfg.start_page)):       # you may type one meanwhile
+            opened = self._first or web_address(self.cfg.start_page)
+            try:
+                await self.env._page.goto(opened, wait_until="commit", timeout=20000)
+            except Exception as e:
+                log.warning("The start page didn't open: %s", e)
 
     def _chrome_gone(self) -> None:
         """Chrome was closed or crashed, and not by us."""
@@ -378,6 +382,9 @@ class BrowserSession:
     def go_to(self, address: str) -> None:
         url = web_address(address)
         if not url:
+            return
+        if not self.is_open:                          # typed while it's opening: it opens there instead
+            self._first = url
             return
         self._call(self.recorder.note, "open", url)
         self._page_call(lambda p: p.goto(url, wait_until="commit"))

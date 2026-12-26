@@ -75,10 +75,12 @@ def main() -> int:
     said = []
     s = BrowserSession(Config(start_page="no-such-page.invalid", direct_view=False), on_failed=said.append)
     s.start()
+    s.go_to(here + "/other")                          # typed before it's open
     check("opens even when the start page isn't there", wait_open(s, 90), s.error)
 
     def title():
         return s.submit(s.env._page.title()).result(8)
+    check("an address typed while it opens isn't lost", wait(lambda: title() == "Other"))
 
     def text(css):
         return s.submit(s.env._page.locator(css).text_content(timeout=3000)).result(8)

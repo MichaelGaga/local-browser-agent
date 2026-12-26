@@ -70,7 +70,7 @@ def reply(messages) -> str:
     if where:
         area = where.group(1).replace("+", " ")
         return call("The list is read.", action="terminate", status="success",
-                    answer=f"Pretend Plumbing {area} | {area} | 0400 000 {len(area):03d}\nNo Phone {area} | {area} | not shown")
+                    answer=f"Pretend Plumbing {area} | {area} | 0400 00{sum(map(ord, area)) % 10000:04d}\nNo Phone {area} | {area} | not shown")
     if "buy" in job:
         if turn == 0:
             return call("This would spend money, so I must ask.", action="ask_user_question",
@@ -251,10 +251,12 @@ def everything(exe: str) -> None:
     picture("02-ready")
     app.press("Hide guide")
 
-    app.type_in(app.box("Address"), SITE_URL.removeprefix("http://"))
+    app.type_in(app.box("Address"), SITE_URL.removeprefix("http://"))         # the browser is still opening
     keyboard.send_keys("{ENTER}")
+    wait(lambda: app.box("Address").get_value().startswith("http://localhost"), "the page typed while it opened", 40)
     time.sleep(3)
     picture("03-localhost")
+    ok("an address typed while the browser is opening isn't lost")
 
     app.job("Find the opening hours at http://pretend.cafe")
     app.press("Take control", seconds=30)
@@ -414,23 +416,26 @@ def real(exe: str) -> None:
     assert app.says("Connected to"), "the app couldn't use the real model"
     ok(f"the app had Ollama download the real Fara model, set it up and checked it can see "
        f"({(time.monotonic() - started) / 60:.0f} min)")
-    started = time.monotonic()
-    app.job("What are the cafe's opening hours on this page?")
-    seen = 0
-    while time.monotonic() - started < 5400 and app.no_pop_up("Answer"):
-        steps = sorted((DATA / "runs").glob("*/screenshot_*_pre.png"))
-        if len(steps) != seen:
-            seen = len(steps)
-            print(f"{(time.monotonic() - started) / 60:.1f} min: {seen} pictures taken", flush=True)
-            picture(f"r2-step-{seen}")
-        time.sleep(5)
-    picture("r3-answer")
-    run = next((DATA / "runs").iterdir())
-    note = json.loads((run / "run.json").read_text(encoding="utf-8"))
-    print("Steps:", [s[0] for s in note["steps"]], "\nAnswer:", note["answer"], "\nTook:", note["took"], flush=True)
+    for n, (job, right) in enumerate((
+            ("What are the cafe's opening hours on this page?", r"7\s*(:00)?\s*(am|a\.m\.)?.*2"),
+            ("Type flat white in the cafe's search box, press Search, and tell me what it costs.", r"5|five")), 1):
+        before = {p.name for p in (DATA / "runs").glob("*")}
+        started, seen = time.monotonic(), 0
+        app.job(job)
+        while time.monotonic() - started < 3600 and app.no_pop_up("Answer"):
+            shots = [p for p in (DATA / "runs").glob("*/screenshot_*_pre.png") if p.parent.name not in before]
+            if len(shots) != seen:
+                seen = len(shots)
+                picture(f"r2-job-{n}-look-{seen}")
+            time.sleep(5)
+        picture(f"r3-job-{n}-answer")
+        run = next(p for p in (DATA / "runs").iterdir() if p.name not in before)
+        note = json.loads((run / "run.json").read_text(encoding="utf-8"))
+        print("Steps:", note["steps"], "\nAnswer:", note["answer"], "\nTook:", note["took"], flush=True)
+        assert note["ok"] and re.search(right, note["answer"], re.I | re.S), "wrong answer"
+        ok(f"real Fara, {job!r}: right, in {note['took']}")
+        app.press("Close", app.pop_up("Answer"), which=-1)
     app.close()
-    assert note["ok"] and re.search(r"7\s*(:00)?\s*(am|a\.m\.)?.*2", note["answer"], re.I | re.S), "wrong answer"
-    ok(f"the real Fara model did a job in the app and got it right, in {note['took']}")
 
 
 def main() -> int:

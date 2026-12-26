@@ -494,6 +494,7 @@ class MainWindow(QMainWindow):
             return
         hwnd = winthumb.find_chrome_window() if self.browser.is_open else None
         if hwnd:
+            winthumb.off_taskbar(hwnd)
             thumb = winthumb.Thumbnail(int(self.winId()), hwnd, (VIEW_W, VIEW_H))
             if not thumb.ok:
                 log.info("Windows won't draw Chrome in the pane, so it keeps the live picture")
@@ -1041,7 +1042,7 @@ class MainWindow(QMainWindow):
         if self._batch_job_ended(answer, run_dir):
             return
         self._finish(answer, run_dir, ok=True)
-        self.set_state("ready", f"Done in {self.steps.count()} steps.")
+        self.set_state("ready", f"Done in {self.steps.count()} step{'' if self.steps.count() == 1 else 's'}.")
         self._late_settings()
 
     def _on_job_failed(self, msg: str, run_dir):

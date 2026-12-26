@@ -1,7 +1,7 @@
 name: Full run
 
 # Installs the app on a clean Windows PC and uses it like a person would, with real clicks: every page with a
-# stand-in for the model, and one job with the real Fara model in Ollama (slow here, there's no graphics card).
+# stand-in for the model, and two jobs with the real Fara model in Ollama (slow here, there's no graphics card).
 # Run by hand with "live" ticked, it uses the installer on the public release.
 on:
   push:

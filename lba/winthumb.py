@@ -121,6 +121,32 @@ def find_chrome_window() -> Optional[int]:
     return max(found)[1] if found else None
 
 
+_taskbar = None
+
+
+def off_taskbar(hwnd) -> None:
+    """Takes Chrome's button off the taskbar: its window is out of sight, so the button does nothing useful,
+    it flashes red while the agent works, and closing it there would close the agent's browser."""
+    global _taskbar
+    if not IS_WINDOWS or _taskbar is False:
+        return
+    try:
+        if _taskbar is None:
+            ole = ctypes.OleDLL("ole32")
+            ids = [(ctypes.c_ubyte * 16)() for _ in range(2)]
+            for text, into in zip(("{56FDF344-FD6D-11D0-958A-006097C9A090}",       # the taskbar's list of buttons
+                                   "{56FDF342-FD6D-11D0-958A-006097C9A090}"), ids):
+                ole.CLSIDFromString(ctypes.c_wchar_p(text), into)
+            made = ctypes.c_void_p()
+            ole.CoCreateInstance(ids[0], None, 1, ids[1], ctypes.byref(made))
+            table = ctypes.cast(ctypes.cast(made, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+            ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)(table[3])(made)    # HrInit
+            _taskbar = made, ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, HWND)(table[5])       # DeleteTab
+        _taskbar[1](_taskbar[0], hwnd)
+    except OSError:                                   # nothing but the button's look depends on it
+        _taskbar = False
+
+
 def page_area(chrome_hwnd, page: tuple[int, int]) -> Optional[tuple[int, int, int, int]]:
     """Where the page_w x page_h web page sits in Chrome's window (left, top, right,
     bottom), measured from the window's inner corner. Chrome draws pages in a child
@@ -174,6 +200,7 @@ class Thumbnail:
         if not user32.IsWindow(self.chrome):
             self.close()
             return False
+        off_taskbar(self.chrome)                      # Windows puts it back now and then
         area = page_area(self.chrome, self.page)
         if area and area != self.source:
             self.source = area

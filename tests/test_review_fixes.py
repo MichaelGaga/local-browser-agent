@@ -22,9 +22,7 @@ def _window(monkeypatch):
     monkeypatch.setattr(mw.MainWindow, "begin", lambda self: None)
     monkeypatch.setattr(mw, "gpu_info", lambda: None)
     monkeypatch.setattr(mw.Config, "save", lambda self: None)            # leave the guide as it was
-    w = mw.MainWindow()
-    w.guide.timer.stop()
-    return w
+    return mw.MainWindow()
 
 
 def _pump(until, secs=5):
