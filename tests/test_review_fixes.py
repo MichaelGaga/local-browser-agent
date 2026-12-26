@@ -11,7 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from lba import config, recorder, runner, server
+from lba import browser, config, recorder, runner, server
 from lba.browser import web_address
 from lba.config import Config
 from lba.ui import answer_window, dialogs, main_window as mw
@@ -174,3 +174,12 @@ def test_a_job_pressed_early_runs_once_the_browser_is_open(monkeypatch):
     assert _pump(lambda: began) and not _pump(lambda: len(began) > 1, 1.0)
     w.browser = None
     w.close()
+
+
+def test_a_crash_before_leaves_no_restore_pages_bubble(tmp_path):
+    (tmp_path / "Default").mkdir()
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.write_text('{"profile":{"exit_type":"Crashed","name":"Zoë"}}', encoding="utf-8")
+    browser._forget_crash(tmp_path)
+    assert prefs.read_text(encoding="utf-8") == '{"profile":{"exit_type":"Normal","name":"Zoë"}}'
+    browser._forget_crash(tmp_path / "new")                       # nothing there yet

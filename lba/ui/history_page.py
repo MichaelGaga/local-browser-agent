@@ -119,22 +119,26 @@ class HistoryPage(QWidget):
             self.list.addItem(item)
             if run.folder == was:
                 pick = i
-        self.list.blockSignals(False)
-        self._filter()
         if self.list.count():
             self.list.setCurrentRow(pick)
+        self.list.blockSignals(False)
+        self._filter()
         self._show(self.list.currentItem())
 
     def _filter(self, *_) -> None:
         words = self.find.text().lower().split()
-        shown = 0
+        shown, first = 0, None
         for i in range(self.list.count()):
             run = self.list.item(i).data(RUN)
             text = f"{run.title} {run.answer} {stamp(run.when)}".lower()
             hit = all(w in text for w in words)
             self.list.item(i).setHidden(not hit)
             shown += hit
+            first = first or (self.list.item(i) if hit else None)
         n = self.list.count()
+        now = self.list.currentItem()
+        if now is None or now.isHidden():              # what's on the right is always one you can see on the left
+            self.list.setCurrentItem(first)
         self.count.setText(f"{shown} of {n} jobs" if words else f"{n} job{'s' if n != 1 else ''}")
 
     def _show(self, item, _prev=None) -> None:

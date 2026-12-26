@@ -295,7 +295,8 @@ class MainWindow(QMainWindow):
                 "Everything you had is still here. Quick jobs sit under the job box. The leads batch, your "
                 "saved jobs and recordings, and Settings have their own pages here, and History keeps "
                 "every past job.",
-                lambda: self.rail, lambda: False, button="Got it", heading="NEW IN THIS VERSION"))
+                lambda: None if self.notice.isVisible() else self.rail,        # a problem comes first
+                lambda: False, button="Got it", heading="NEW IN THIS VERSION"))
         return steps
 
     # ---------- pages ----------
@@ -396,6 +397,8 @@ class MainWindow(QMainWindow):
                 return
             self.settings.load()
             self.server = self._make_server()
+            self.cfg.guide_done.append("new-look")       # a new install never saw the old layout
+            self.cfg.save()
         self._update_gpu()
         if everything_ready(self.cfg):
             self.start_server()

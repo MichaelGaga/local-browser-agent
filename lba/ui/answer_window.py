@@ -86,7 +86,6 @@ class AnswerPanel(QWidget):
         head.addStretch()
         lay.addLayout(head)
         self.asked = theme.label("", "muted", wrap=True)
-        self.asked.setMaximumHeight(42)              # two lines; the rest is in its tooltip
         self.asked.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.asked.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Maximum)
         lay.addWidget(self.asked)
@@ -159,6 +158,8 @@ class AnswerPanel(QWidget):
         bits = [when or stamp()] + ([f"took {took}"] if took else []) + [f"{n} step{'s' if n != 1 else ''}"]
         self.asked.setText(f"You asked: {job.strip()}" if job.strip() else "")
         self.asked.setToolTip(job.strip())
+        self.asked.ensurePolished()                  # two whole lines; the rest is in its tooltip
+        self.asked.setMaximumHeight(2 * self.asked.fontMetrics().lineSpacing() + 2)
         self.asked.setVisible(bool(job.strip()))
         self.chip.setText("  ·  ".join(bits))
         self.text.setMarkdown(keep_lines(answer) or "_No answer came back._")

@@ -66,7 +66,11 @@ def test_history_page(monkeypatch, tmp_path):
     assert "24-Dec-2026" in page.panel.chip.text() and page.panel.strip.count() == 1
     page.find.setText("example")
     assert [page.list.item(i).isHidden() for i in range(3)] == [True, True, False]
+    assert page.list.currentRow() == 2                           # so Delete is about the one you can see
+    page.find.setText("nothing like this")
+    assert page.current() is None and page.right.currentIndex() == 0
     page.find.clear()
+    page.list.setCurrentRow(0)
 
     ran = []
     monkeypatch.setattr(w, "run_job", lambda: ran.append(w.job.toPlainText()))

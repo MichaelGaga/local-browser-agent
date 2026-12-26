@@ -17,6 +17,7 @@ from pathlib import Path
 os.environ.setdefault("LBA_HOME", tempfile.mkdtemp())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from lba import winthumb  # noqa: E402
 from lba.browser import BrowserSession, wait_open  # noqa: E402
 from lba.config import Config  # noqa: E402
 from lba.paths import chrome_profile_dir  # noqa: E402
@@ -66,6 +67,21 @@ def wait(ready, secs=12):
             pass
         time.sleep(0.2)
     return False
+
+
+def on_screen() -> list:
+    """Chrome windows a person would see: none, since the app draws the page itself."""
+    seen = []
+
+    def each(hwnd, _):
+        if winthumb.user32.IsWindowVisible(hwnd) and winthumb._class(hwnd).startswith("Chrome_Widget"):
+            left, top, right, bottom = winthumb._rect(hwnd)
+            if right > 0 and bottom > 0 and right - left > 20 and \
+                    "chrom" in winthumb._exe(hwnd).lower():
+                seen.append((left, top, right, bottom))
+        return True
+    winthumb.user32.EnumWindows(winthumb.ENUM_PROC(each), None)
+    return seen
 
 
 def main() -> int:
@@ -154,6 +170,8 @@ def main() -> int:
     again = BrowserSession(Config(start_page=here, direct_view=False))
     again.start()
     check("the browser opens again afterwards", wait_open(again, 60), again.error)
+    time.sleep(6)                                     # long enough for a "Restore pages?" to come up
+    check("and nothing of Chrome's lands on the screen", not on_screen(), on_screen())
     again.close()
     print("BROWSER", "FAIL" if fails else "OK", flush=True)
     return 1 if fails else 0

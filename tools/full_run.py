@@ -358,10 +358,11 @@ def history_page() -> None:
     app.type_in(app.box("Find a past job"), "flat white buy")
     app.wait_says(f"1 of {len(runs)} jobs")
     picture("11-history")
+    assert app.says("You asked: Please buy a flat white"), "the search leaves another job on show"
     app.press("Delete this job")
     time.sleep(1)
     keyboard.send_keys("%y")
-    app.wait_says(f"of {len(runs) - 1} jobs")
+    app.wait_says(f"0 of {len(runs) - 1} jobs")
     ok("History finds a job and deletes it")
 
 
@@ -411,7 +412,8 @@ def close_and_reopen() -> None:
 
     app = App(EXE)
     app.wait_says("Couldn't use the other PC's model", 60)
-    assert app.says("Couldn't reach 127.0.0.1")
+    assert app.says("Couldn't reach 127.0.0.1") and not app.says("Same app, new layout")
+    time.sleep(6)
     picture("14-other-pc-off")
     model = serve(reply, MODEL_PORT)
     app.press("Try again")

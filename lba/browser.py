@@ -42,7 +42,7 @@ ZOOMS = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
 ZOOM_JS = "z => { document.documentElement.style.zoom = (z === 1 ? '' : String(z)); }"
 
 WINDOW_W, WINDOW_H = VIEW_W + 20, VIEW_H + 190
-OUT_OF_SIGHT = ["--window-position=-32000,-32000", f"--window-size={WINDOW_W},{WINDOW_H}",
+OUT_OF_SIGHT = ["--hide-crash-restore-bubble", "--window-position=-32000,-32000", f"--window-size={WINDOW_W},{WINDOW_H}",
                 "--force-device-scale-factor=1"]
 # Chrome trims its first window to fit the screen's free area (above the taskbar), which
 # can cut the page's bottom rows off. Sizing it again once it's open gets the full height.
@@ -97,6 +97,19 @@ async def _free_to_open(profile: Path, secs: float = 6.0) -> None:
         await asyncio.sleep(0.3)
 
 
+def _forget_crash(profile: Path) -> None:
+    """After a power cut or a crash, Chrome asks "Restore pages?" in a little window of its own, which would
+    land on top of the app. Marking the last visit as closed properly keeps it quiet."""
+    prefs = profile / "Default" / "Preferences"
+    try:
+        text = prefs.read_text(encoding="utf-8")
+        calm = text.replace('"exit_type":"Crashed"', '"exit_type":"Normal"')
+        if calm != text:
+            prefs.write_text(calm, encoding="utf-8")
+    except (OSError, UnicodeDecodeError):            # a new profile, or nothing to mend
+        pass
+
+
 def make_env(cfg: Config):
     try:
         from fara.environments.playwright import PlaywrightEnvironment
@@ -115,6 +128,7 @@ def make_env(cfg: Config):
             if chrome:
                 kw["executable_path"] = chrome
             await _free_to_open(Path(self.config.browser_data_dir))
+            _forget_crash(Path(self.config.browser_data_dir))
             self._context = await self._playwright.chromium.launch_persistent_context(
                 self.config.browser_data_dir, **kw)
             pages = self._context.pages
